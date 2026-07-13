@@ -21,7 +21,7 @@ pub const VOTING_PERIOD: u64 = 120;
 
 // ---- instances ----------------------------------------------------------------
 
-fn game_wasm() -> Vec<u8> {
+pub fn game_wasm() -> Vec<u8> {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../target/wasm32-unknown-unknown/release/conditional_funding.wasm"

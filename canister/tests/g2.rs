@@ -241,3 +241,57 @@ fn empty_voting_refunds_by_timer() {
         }
     );
 }
+
+#[test]
+#[ignore = "needs pocket-ic; run scripts/test-canister.sh"]
+fn upgrade_preserves_state_and_rebuilds_timers() {
+    let (pic, canister) = setup();
+    let km = wallet(1);
+
+    // Three collections in three states: A stays FUNDING and is released
+    // after the upgrade; B sits in VOTING and must be tallied by a timer
+    // whose due index only exists if post_upgrade rebuilt it; C stays
+    // FUNDING and must expire the same way.
+    let a = create_collection(&pic, canister, &km, 1, DURATION).unwrap();
+    let b = create_collection(&pic, canister, &km, 2, DURATION).unwrap();
+    let c = create_collection(&pic, canister, &km, 3, DURATION).unwrap();
+    released(&pic, canister, &b.collection_id, &km).unwrap();
+
+    let before_a = fetch_collection(&pic, canister, &a.collection_id).data;
+    let before_b = fetch_collection(&pic, canister, &b.collection_id).data;
+    let before_c = fetch_collection(&pic, canister, &c.collection_id).data;
+
+    pic.upgrade_canister(canister, game_wasm(), candid::Encode!().unwrap(), None)
+        .expect("upgrade");
+
+    // The stored truth is untouched, and the certified tree was rebuilt:
+    // a fresh certificate over the same bytes verifies against the root key.
+    for (id, before) in [
+        (&a.collection_id, &before_a),
+        (&b.collection_id, &before_b),
+        (&c.collection_id, &before_c),
+    ] {
+        let collection = fetch_collection(&pic, canister, id);
+        assert_eq!(&collection.data, before, "record bytes survive upgrade");
+        verify_certified_collection(&pic, canister, &collection);
+    }
+
+    // The machine keeps moving: a pre-upgrade collection accepts actions.
+    released(&pic, canister, &a.collection_id, &km).unwrap();
+
+    // And the rebuilt due index still fires: B tallies (empty vote →
+    // refund), C expires, A tallies after its own voting window.
+    pic.advance_time(std::time::Duration::from_secs(DURATION + 90));
+    pic.tick();
+    pic.tick();
+    for id in [&a.collection_id, &b.collection_id, &c.collection_id] {
+        let collection = fetch_collection(&pic, canister, id);
+        assert_eq!(
+            collection_state(&collection).state,
+            conditional_funding::StateView::Decided {
+                outcome: conditional_funding::OutcomeView::Refund
+            }
+        );
+        verify_certified_collection(&pic, canister, &collection);
+    }
+}
