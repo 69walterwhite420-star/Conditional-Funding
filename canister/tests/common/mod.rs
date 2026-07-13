@@ -29,9 +29,10 @@ fn game_wasm() -> Vec<u8> {
     std::fs::read(path).expect("wasm missing: run scripts/test-canister.sh")
 }
 
-/// A game canister on the NNS subnet (certificates verify directly against
-/// the instance root key); the II subnet provides the threshold keys.
-pub fn setup() -> (PocketIc, Principal) {
+fn new_instance() -> (PocketIc, Principal) {
+    // The canister sits on the NNS subnet so its certificates carry no
+    // delegation and verify directly against the instance root key; the II
+    // subnet provides the threshold keys.
     let pic = PocketIcBuilder::new()
         .with_nns_subnet()
         .with_ii_subnet()
@@ -39,8 +40,46 @@ pub fn setup() -> (PocketIc, Principal) {
     let nns = pic.topology().get_nns().expect("nns subnet");
     let canister = pic.create_canister_on_subnet(None, None, nns);
     pic.add_cycles(canister, 10_000_000_000_000);
+    (pic, canister)
+}
+
+/// A game canister with no book behind it.
+pub fn setup() -> (PocketIc, Principal) {
+    let (pic, canister) = new_instance();
     pic.install_canister(canister, game_wasm(), Encode!().unwrap(), None);
     (pic, canister)
+}
+
+/// A game canister wired to the mock book via the init override.
+pub fn setup_with_index() -> (PocketIc, Principal, Principal) {
+    let (pic, game) = new_instance();
+    let nns = pic.topology().get_nns().expect("nns subnet");
+    let index = pic.create_canister_on_subnet(None, None, nns);
+    pic.add_cycles(index, 10_000_000_000_000);
+    let mock_path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/mock-index/target/wasm32-unknown-unknown/release/mock_crown_index.wasm"
+    );
+    let mock = std::fs::read(mock_path).expect("mock wasm missing: run scripts/test-canister.sh");
+    pic.install_canister(index, mock, Encode!().unwrap(), None);
+
+    let overrides = conditional_funding::Overrides {
+        crown_index: Some(index),
+    };
+    pic.install_canister(game, game_wasm(), Encode!(&Some(overrides)).unwrap(), None);
+    (pic, game, index)
+}
+
+pub fn seed_reputation(pic: &PocketIc, index: Principal, wallet: &[u8], km: &[u8], value: u128) {
+    let arg = Encode!(
+        &CHAIN.to_string(),
+        &ByteBuf::from(wallet.to_vec()),
+        &ByteBuf::from(km.to_vec()),
+        &value
+    )
+    .unwrap();
+    pic.update_call(index, Principal::anonymous(), "set_reputation", arg)
+        .expect("seed reputation");
 }
 
 pub fn now_seconds(pic: &PocketIc) -> u64 {

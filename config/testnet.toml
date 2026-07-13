@@ -17,9 +17,10 @@ threshold_key = "key_1"
 voting_period = 120
 # Строгое большинство взвешенного «да», десятитысячные.
 approval_threshold = 5000
-# Минимальный суммарный вес голосования, minor units репутации:
-# на devnet один голосующий с MIN_VOTE_WEIGHT проходит кворум.
-quorum_weight = 100000
+# Минимальный суммарный вес голосования, minor units репутации. Выше
+# MIN_VOTE_WEIGHT (100000) намеренно: голос минимального веса кворум не
+# проходит — недобор кворума тестируем и в PocketIC, и на devnet.
+quorum_weight = 150000
 
 [[chain]]
 id      = "solana-devnet"

@@ -37,6 +37,7 @@ fn main() {
     let must = |key: &str| {
         value_of_opt(head, key).unwrap_or_else(|| panic!("config/{profile}.toml: no {key}"))
     };
+    let crown_index = value_of_opt(head, "crown_index").unwrap_or_default();
     let threshold_key = must("threshold_key");
     let voting_period = must("voting_period");
     let approval_threshold = must("approval_threshold");
@@ -60,6 +61,8 @@ fn main() {
         format!(
             "/// Config profile baked into this build.\n\
              pub const PROFILE: &str = {profile:?};\n\
+             /// The book canister; empty until a real deploy pins it.\n\
+             pub const CROWN_INDEX: &str = {crown_index:?};\n\
              /// Threshold key name of this environment.\n\
              pub const THRESHOLD_KEY: &str = {threshold_key:?};\n\
              /// Voting window in seconds; the prod value lives in mainnet.toml.\n\

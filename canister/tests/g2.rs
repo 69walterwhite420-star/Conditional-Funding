@@ -29,7 +29,7 @@ fn create_released_and_certificates() {
     // The collection snapshots the testnet profile at birth.
     assert_eq!(record.voting_period, VOTING_PERIOD);
     assert_eq!(record.approval_threshold, 5_000);
-    assert_eq!(record.quorum_weight, 100_000);
+    assert_eq!(record.quorum_weight, 150_000);
     assert_eq!(record.resolver.len(), 32, "derived resolver is a pubkey");
     verify_certified_collection(&pic, canister, &collection);
 

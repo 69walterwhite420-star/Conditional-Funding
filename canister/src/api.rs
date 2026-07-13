@@ -146,6 +146,79 @@ fn released(arg: ReleasedArg) -> Result<(), String> {
     result.map_err(step_error_text)
 }
 
+#[derive(CandidType, Deserialize)]
+pub struct VoteArg {
+    pub chain: String,
+    pub collection_id: ByteBuf,
+    pub voter: ByteBuf,
+    pub choice: crate::ChoiceView,
+    pub signature: ByteBuf,
+}
+
+/// One vote (docs/game-spec.md §8). Order: signature, time, dedup, then the
+/// paid weight call; the machine revalidates everything after the await —
+/// the voting window may have closed while the book was answering.
+#[ic_cdk::update]
+async fn vote(arg: VoteArg) -> Result<(), String> {
+    let key = crate::collection_key(&arg.chain, &arg.collection_id);
+    let mut record =
+        crate::load_collection(&key).ok_or_else(|| "unknown collection".to_string())?;
+
+    // Authorize before touching state: a bogus signature must never cost a
+    // certified write. The message binds neither time nor state, so it is
+    // checked first (game-spec §8: signature, dedup, then weight).
+    let choice_byte = match arg.choice {
+        crate::ChoiceView::Released => auth::CHOICE_RELEASED,
+        crate::ChoiceView::NotReleased => auth::CHOICE_NOT_RELEASED,
+    };
+    let message = auth::collection_message(
+        &arg.chain,
+        &canister_id(),
+        &arg.collection_id,
+        auth::ACTION_VOTE,
+        &[choice_byte],
+    );
+    auth::verify_wallet_signature(&message, &arg.signature, &arg.voter)
+        .map_err(|e| e.text().to_string())?;
+
+    // Time first, persisted: a late timer never extends the window.
+    let mut collection = record.to_logic();
+    logic::step(&mut collection, logic::Action::Tick, crate::now_seconds())
+        .map_err(step_error_text)?;
+    record.absorb(&collection);
+    crate::save_collection(&record);
+    if !matches!(record.state, crate::StateView::Voting { .. }) {
+        return Err("invalid transition".to_string());
+    }
+
+    // Dedup before paying for the book call; the machine dedups again after.
+    if record.votes.iter().any(|vote| vote.voter == arg.voter) {
+        return Err("duplicate voter".to_string());
+    }
+
+    let weight = crate::weight::book_value(&arg.chain, &arg.voter, &record.km).await?;
+
+    // The await yielded: reload the truth and let the machine judge.
+    let mut record =
+        crate::load_collection(&key).ok_or_else(|| "unknown collection".to_string())?;
+    let mut collection = record.to_logic();
+    let result = logic::step(
+        &mut collection,
+        logic::Action::Vote(logic::Vote {
+            voter: logic::Voter(arg.voter.to_vec()),
+            choice: match arg.choice {
+                crate::ChoiceView::Released => logic::Choice::Released,
+                crate::ChoiceView::NotReleased => logic::Choice::NotReleased,
+            },
+            weight,
+        }),
+        crate::now_seconds(),
+    );
+    record.absorb(&collection);
+    crate::save_collection(&record);
+    result.map_err(step_error_text)
+}
+
 // ---- queries -----------------------------------------------------------------
 
 #[derive(CandidType, Deserialize)]
