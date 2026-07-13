@@ -4,9 +4,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 # 1. logic has zero dependencies: its tree is exactly one line — itself.
-tree="$(cargo tree -p sbor-logic --edges normal --prefix none)"
+tree="$(cargo tree -p conditional-funding-logic --edges normal --prefix none)"
 if [ "$(printf '%s\n' "$tree" | wc -l)" -ne 1 ]; then
-    echo "FAIL: sbor-logic must have zero dependencies, got:" >&2
+    echo "FAIL: conditional-funding-logic must have zero dependencies, got:" >&2
     printf '%s\n' "$tree" >&2
     exit 1
 fi
@@ -35,9 +35,9 @@ fi
 
 # 5. the update surface is frozen: every non-query .did method is allowlisted.
 allow='create_collection|released|vote|request_signature'
-if grep '\->' canister/sbor.did | grep -v 'service :' | grep -v 'query' \
+if grep '\->' canister/conditional-funding.did | grep -v 'service :' | grep -v 'query' \
     | grep -vE "^[[:space:]]*($allow)[[:space:]]*:"; then
-    echo "FAIL: update method outside the allowlist in sbor.did" >&2
+    echo "FAIL: update method outside the allowlist in conditional-funding.did" >&2
     exit 1
 fi
 

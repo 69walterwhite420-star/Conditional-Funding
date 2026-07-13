@@ -34,7 +34,7 @@
 **Выход.** Cargo-воркспейс: `logic/` и `canister/`. `config/testnet.toml`, `config/mainnet.toml` по схеме game-spec §9. `dfx.json`. CI: fmt, clippy, test, и пять структурных линтов ниже.
 
 **Структурные линты (это и есть суть этапа).**
-1. `cargo tree -p sbor-logic --edges normal` печатает **только сам крейт**. Ноль зависимостей.
+1. `cargo tree -p conditional-funding-logic --edges normal` печатает **только сам крейт**. Ноль зависимостей.
 2. `grep -rE 'ic_cdk|std::(fs|net|time)|reqwest' logic/src/` → пусто.
 3. `grep -riE 'solana|ed25519|sha256|candid' logic/src/` → пусто. Логика не знает про чейн и криптографию.
 4. `grep -riE 'transfer|approve|splitter|fee|bps|treasury' canister/src/` → пусто; `grep -r 'http_request' canister/src/` → пусто. Канистра не двигает деньги и не читает внешние сети.
@@ -48,7 +48,7 @@
 
 **Вход.** game-spec §4, §8.
 
-**Выход.** Крейт `sbor-logic`. В нём: `Collection`, `State`, `Action`, `Vote`, `Outcome`, функция рождения `create(...)`, функция перехода `step(collection, action, now) -> Result<...>`, подсчёт `verdict(votes, params)`, константы правил (`MIN_DURATION`, `MAX_DURATION`, `MIN_VOTE_WEIGHT`), `LOGIC_VERSION`. Окно голосования, порог и кворум — параметры рождения коллекции (профиль конфига), не константы. Время — аргумент. Адреса — непрозрачные байты. `goal` и `km_nonce` в `logic` не живут: они не входят ни в один переход (метаданные канистры).
+**Выход.** Крейт `conditional-funding-logic`. В нём: `Collection`, `State`, `Action`, `Vote`, `Outcome`, функция рождения `create(...)`, функция перехода `step(collection, action, now) -> Result<...>`, подсчёт `verdict(votes, params)`, константы правил (`MIN_DURATION`, `MAX_DURATION`, `MIN_VOTE_WEIGHT`), `LOGIC_VERSION`. Окно голосования, порог и кворум — параметры рождения коллекции (профиль конфига), не константы. Время — аргумент. Адреса — непрозрачные байты. `goal` и `km_nonce` в `logic` не живут: они не входят ни в один переход (метаданные канистры).
 
 Заголовок `lib.rs`:
 ```rust
@@ -73,7 +73,7 @@
 
 **Вход.** game-spec §2, §4, §5, §9.
 
-**Выход.** Канистра поверх `logic`. Update-методы: `create_collection`, `released`. Проверка Ed25519-подписей кошелька КМ над сообщением game-spec §5. `collection_id = sha256("crown:sbor" ‖ len(canister_id) ‖ canister_id ‖ km ‖ km_nonce_le)` — кодировка пиннется кросс-инструментальным вектором (python3 hashlib). При создании коллекции канистра получает её резолвер (`schnorr_public_key`, `derivation_path = [collection_id]`), пишет в запись коллекции и отдаёт в query. Таймер: истечение `duration` переводит коллекцию в `refund`-вердикт без чьего-либо вызова. Состояние — в стабильной памяти; корень состояния — в `set_certified_data`, `query` отдаёт `data_certificate()`.
+**Выход.** Канистра поверх `logic`. Update-методы: `create_collection`, `released`. Проверка Ed25519-подписей кошелька КМ над сообщением game-spec §5. `collection_id = sha256("crown:conditional-funding" ‖ len(canister_id) ‖ canister_id ‖ km ‖ km_nonce_le)` — кодировка пиннется кросс-инструментальным вектором (python3 hashlib). При создании коллекции канистра получает её резолвер (`schnorr_public_key`, `derivation_path = [collection_id]`), пишет в запись коллекции и отдаёт в query. Таймер: истечение `duration` переводит коллекцию в `refund`-вердикт без чьего-либо вызова. Состояние — в стабильной памяти; корень состояния — в `set_certified_data`, `query` отдаёт `data_certificate()`.
 
 **DoD.**
 - Резолверы двух коллекций различны; резолвер стабилен между вызовами и совпадает с `schnorr_public_key` для того же пути — тест в PocketIC.

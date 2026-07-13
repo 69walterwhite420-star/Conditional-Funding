@@ -1,4 +1,4 @@
-//! sbor-logic: the pure state machine of the game.
+//! conditional-funding-logic: the pure state machine of the game.
 //!
 //! Zero dependencies, no I/O, no clock — time arrives as an argument.
 //! Addresses are opaque bytes; this crate knows nothing about chains,

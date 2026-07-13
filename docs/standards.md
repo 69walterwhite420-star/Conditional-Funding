@@ -6,7 +6,7 @@
 
 | Граница | Как заявлена | Как проверена |
 |---|---|---|
-| `logic` не делает I/O | ноль зависимостей, время — аргумент | `cargo tree -p sbor-logic` печатает один крейт; `grep -rE 'ic_cdk\|std::(fs\|net\|time)\|reqwest' logic/src/` пусто |
+| `logic` не делает I/O | ноль зависимостей, время — аргумент | `cargo tree -p conditional-funding-logic` печатает один крейт; `grep -rE 'ic_cdk\|std::(fs\|net\|time)\|reqwest' logic/src/` пусто |
 | `logic` не знает про чейн и криптографию | адреса — непрозрачные байты | `grep -riE 'solana\|ed25519\|sha256\|candid' logic/src/` пусто |
 | Канистра не двигает деньги | нет переводов, нет знания о сплиттере и флоре | `grep -riE 'transfer\|approve\|splitter\|fee\|bps\|treasury' canister/src/` пусто |
 | Канистра не читает внешние сети | нет outcalls, нет RPC-канистр | `grep -r 'http_request' canister/src/` пусто; внешние вызовы только к management canister и `crown_index` из конфига |

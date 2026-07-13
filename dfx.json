@@ -1,9 +1,9 @@
 {
   "canisters": {
-    "sbor": {
+    "conditional-funding": {
       "type": "rust",
-      "package": "sbor",
-      "candid": "canister/sbor.did"
+      "package": "conditional-funding",
+      "candid": "canister/conditional-funding.did"
     },
     "crown-index": {
       "type": "custom",
