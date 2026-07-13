@@ -22,6 +22,6 @@ pub use collection::{
     StepError, create, step,
 };
 pub use verdict::{
-    APPROVAL_THRESHOLD_SCALE, MIN_APPROVAL_THRESHOLD, Outcome, VerdictError, VerdictParams, verdict,
+    APPROVAL_THRESHOLD_SCALE, MIN_APPROVAL_THRESHOLD, Outcome, VerdictParams, verdict,
 };
 pub use vote::{Choice, MIN_VOTE_WEIGHT, Vote, Voter};

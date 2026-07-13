@@ -175,7 +175,7 @@ pub fn verify_wallet_signature(
 /// profile must satisfy the logic bounds. A canister with a malformed config
 /// must not exist.
 pub fn validate_config() -> Result<(), AuthError> {
-    for spec in crate::CHAINS {
+    for (i, spec) in crate::CHAINS.iter().enumerate() {
         bs58::decode(spec.factory)
             .into_vec()
             .ok()
@@ -184,10 +184,31 @@ pub fn validate_config() -> Result<(), AuthError> {
         if spec.domain.is_empty() {
             return Err(AuthError::MalformedConfig);
         }
+        // Chains must be pairwise distinct in id, domain and factory. The
+        // collection_id and the escrow salt are chain-independent, so the
+        // cluster is separated only by DOMAIN (factory-spec §2.2): two chain
+        // entries sharing a (factory, domain) would derive one resolver and
+        // one escrow for the same birth fields, and `request_signature` could
+        // then sign two outcomes for one escrow. Refuse such a config to exist.
+        for other in crate::CHAINS.iter().skip(i + 1) {
+            if spec.id == other.id || spec.domain == other.domain || spec.factory == other.factory {
+                return Err(AuthError::MalformedConfig);
+            }
+        }
+    }
+    // The baked book principal, when present, must parse. An empty value is
+    // legal: the init override supplies it on local replicas (lib.rs).
+    if !crate::CROWN_INDEX.is_empty() && candid::Principal::from_text(crate::CROWN_INDEX).is_err() {
+        return Err(AuthError::MalformedConfig);
     }
     let bounds = conditional_funding_logic::MIN_APPROVAL_THRESHOLD
         ..conditional_funding_logic::APPROVAL_THRESHOLD_SCALE;
     if !bounds.contains(&crate::APPROVAL_THRESHOLD) {
+        return Err(AuthError::MalformedConfig);
+    }
+    // A quorum below one minimal vote is no quorum at all: a single
+    // threshold-weight voter would meet it and settle alone (game-spec §8).
+    if crate::QUORUM_WEIGHT < conditional_funding_logic::MIN_VOTE_WEIGHT {
         return Err(AuthError::MalformedConfig);
     }
     Ok(())

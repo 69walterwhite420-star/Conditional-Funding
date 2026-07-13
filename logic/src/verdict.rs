@@ -28,21 +28,19 @@ pub struct VerdictParams {
     pub quorum_weight: u128,
 }
 
-/// The only failure the rule can produce: a u128 total would overflow.
-/// An error is a value here, never a panic.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum VerdictError {
-    Overflow,
-}
-
 /// `Settle` iff the turnout reaches the quorum and the weighted "released"
 /// share strictly exceeds the threshold:
 ///
 /// `yes + no >= quorum_weight` and `yes * SCALE > approval_threshold * (yes + no)`.
 ///
 /// Everything else — a tie, a missed quorum, an empty vote — refunds:
-/// silence does not move other people's money.
-pub fn verdict(votes: &[Vote], params: &VerdictParams) -> Result<Outcome, VerdictError> {
+/// silence does not move other people's money. Infallible: any u128 overflow
+/// in the tally also refunds, so a collection always finalizes rather than
+/// stranding in VOTING. Overflow is only reachable if the book (a trusted
+/// core canister) reports an absurd weight (> u128::MAX / 10000 ≈ 3.4e34
+/// minor units); refunding then is the conservative choice — a broken tally
+/// never moves money.
+pub fn verdict(votes: &[Vote], params: &VerdictParams) -> Outcome {
     let mut yes: u128 = 0;
     let mut no: u128 = 0;
     for vote in votes {
@@ -50,25 +48,28 @@ pub fn verdict(votes: &[Vote], params: &VerdictParams) -> Result<Outcome, Verdic
             Choice::Released => &mut yes,
             Choice::NotReleased => &mut no,
         };
-        *total = total
-            .checked_add(vote.weight)
-            .ok_or(VerdictError::Overflow)?;
+        match total.checked_add(vote.weight) {
+            Some(sum) => *total = sum,
+            None => return Outcome::Refund,
+        }
     }
-    let turnout = yes.checked_add(no).ok_or(VerdictError::Overflow)?;
+    let Some(turnout) = yes.checked_add(no) else {
+        return Outcome::Refund;
+    };
     if turnout < params.quorum_weight {
-        return Ok(Outcome::Refund);
+        return Outcome::Refund;
     }
-    let share = yes
-        .checked_mul(u128::from(APPROVAL_THRESHOLD_SCALE))
-        .ok_or(VerdictError::Overflow)?;
-    let bar = u128::from(params.approval_threshold)
-        .checked_mul(turnout)
-        .ok_or(VerdictError::Overflow)?;
-    Ok(if share > bar {
+    let (Some(share), Some(bar)) = (
+        yes.checked_mul(u128::from(APPROVAL_THRESHOLD_SCALE)),
+        u128::from(params.approval_threshold).checked_mul(turnout),
+    ) else {
+        return Outcome::Refund;
+    };
+    if share > bar {
         Outcome::Settle
     } else {
         Outcome::Refund
-    })
+    }
 }
 
 #[cfg(test)]
@@ -154,7 +155,7 @@ mod tests {
             } else {
                 Outcome::Refund
             };
-            prop_assert_eq!(verdict(&vs, &ps).unwrap(), expected);
+            prop_assert_eq!(verdict(&vs, &ps), expected);
         }
 
         // Determinism: same votes and params, same verdict.
@@ -171,13 +172,13 @@ mod tests {
                 approval_threshold: threshold,
                 quorum_weight: turnout + 1,
             };
-            prop_assert_eq!(verdict(&vs, &ps).unwrap(), Outcome::Refund);
+            prop_assert_eq!(verdict(&vs, &ps), Outcome::Refund);
         }
     }
 
     #[test]
     fn empty_vote_refunds() {
-        assert_eq!(verdict(&[], &majority()).unwrap(), Outcome::Refund);
+        assert_eq!(verdict(&[], &majority()), Outcome::Refund);
     }
 
     #[test]
@@ -186,7 +187,7 @@ mod tests {
             vote(0, Choice::Released, 500_000),
             vote(1, Choice::NotReleased, 500_000),
         ];
-        assert_eq!(verdict(&vs, &majority()).unwrap(), Outcome::Refund);
+        assert_eq!(verdict(&vs, &majority()), Outcome::Refund);
     }
 
     #[test]
@@ -195,7 +196,7 @@ mod tests {
             vote(0, Choice::Released, 500_001),
             vote(1, Choice::NotReleased, 500_000),
         ];
-        assert_eq!(verdict(&vs, &majority()).unwrap(), Outcome::Settle);
+        assert_eq!(verdict(&vs, &majority()), Outcome::Settle);
     }
 
     #[test]
@@ -206,7 +207,7 @@ mod tests {
             vote(0, Choice::Released, 60_000),
             vote(1, Choice::NotReleased, 50_000),
         ];
-        assert_eq!(verdict(&vs, &majority()).unwrap(), Outcome::Settle);
+        assert_eq!(verdict(&vs, &majority()), Outcome::Settle);
     }
 
     #[test]
@@ -219,20 +220,25 @@ mod tests {
             vote(0, Choice::Released, 666_600),
             vote(1, Choice::NotReleased, 333_400),
         ];
-        assert_eq!(verdict(&just_under, &ps).unwrap(), Outcome::Refund);
+        assert_eq!(verdict(&just_under, &ps), Outcome::Refund);
         let just_over = [
             vote(0, Choice::Released, 666_700),
             vote(1, Choice::NotReleased, 333_300),
         ];
-        assert_eq!(verdict(&just_over, &ps).unwrap(), Outcome::Settle);
+        assert_eq!(verdict(&just_over, &ps), Outcome::Settle);
     }
 
+    // An overflowing tally (only from a malicious book) refunds, never
+    // strands: a collection always finalizes.
     #[test]
-    fn overflow_is_an_error() {
-        let vs = [
+    fn overflow_refunds() {
+        let sum_overflow = [
             vote(0, Choice::Released, u128::MAX),
             vote(1, Choice::Released, 1),
         ];
-        assert_eq!(verdict(&vs, &majority()), Err(VerdictError::Overflow));
+        assert_eq!(verdict(&sum_overflow, &majority()), Outcome::Refund);
+        // A single absurd weight overflows the yes*SCALE multiply.
+        let mul_overflow = [vote(0, Choice::Released, u128::MAX / 2)];
+        assert_eq!(verdict(&mul_overflow, &majority()), Outcome::Refund);
     }
 }

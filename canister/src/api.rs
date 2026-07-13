@@ -181,12 +181,18 @@ async fn vote(arg: VoteArg) -> Result<(), String> {
     auth::verify_wallet_signature(&message, &arg.signature, &arg.voter)
         .map_err(|e| e.text().to_string())?;
 
-    // Time first, persisted: a late timer never extends the window.
+    // Time first, persisted: a late timer never extends the window. Only a
+    // real due transition needs persisting — an unchanged tick (a signed vote
+    // on a Funding or already-decided collection) must not cost a certified
+    // write, or it would be a cheap griefing vector.
+    let before = record.state.clone();
     let mut collection = record.to_logic();
     logic::step(&mut collection, logic::Action::Tick, crate::now_seconds())
         .map_err(step_error_text)?;
     record.absorb(&collection);
-    crate::save_collection(&record);
+    if record.state != before {
+        crate::save_collection(&record);
+    }
     if !matches!(record.state, crate::StateView::Voting { .. }) {
         return Err("invalid transition".to_string());
     }

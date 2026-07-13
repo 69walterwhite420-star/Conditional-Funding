@@ -9,7 +9,7 @@
 //! check and no payout — they are canister metadata (game-spec §9).
 
 use crate::verdict::{
-    APPROVAL_THRESHOLD_SCALE, MIN_APPROVAL_THRESHOLD, Outcome, VerdictError, VerdictParams, verdict,
+    APPROVAL_THRESHOLD_SCALE, MIN_APPROVAL_THRESHOLD, Outcome, VerdictParams, verdict,
 };
 use crate::vote::{MIN_VOTE_WEIGHT, Vote};
 
@@ -155,8 +155,10 @@ fn advance(collection: &mut Collection, now: u64) -> Result<(), StepError> {
                     approval_threshold: collection.approval_threshold,
                     quorum_weight: collection.quorum_weight,
                 };
-                let outcome = verdict(&collection.votes, &params)
-                    .map_err(|VerdictError::Overflow| StepError::Overflow)?;
+                // Infallible: a Voting collection always finalizes at period
+                // end — even an overflowing tally decides (Refund), never
+                // strands (verdict.rs).
+                let outcome = verdict(&collection.votes, &params);
                 collection.state = State::Decided { outcome };
             }
             Ok(())
@@ -520,7 +522,7 @@ mod tests {
                     approval_threshold: c.approval_threshold,
                     quorum_weight: c.quorum_weight,
                 };
-                prop_assert_eq!(outcome, verdict(&votes, &params).unwrap());
+                prop_assert_eq!(outcome, verdict(&votes, &params));
             } else {
                 prop_assert!(false, "voting did not tally");
             }

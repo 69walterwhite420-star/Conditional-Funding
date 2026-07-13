@@ -295,3 +295,40 @@ fn upgrade_preserves_state_and_rebuilds_timers() {
         verify_certified_collection(&pic, canister, &collection);
     }
 }
+
+#[test]
+#[ignore = "needs pocket-ic; run scripts/test-canister.sh"]
+fn many_simultaneous_deadlines_all_finalize() {
+    // A burst of collections all coming due in one window must not wedge the
+    // timer: process_due caps its work per tick and drains the rest on the
+    // near-immediate follow-up tick, so every one still finalizes.
+    let (pic, canister) = setup();
+    let km = wallet(1);
+
+    let n: u64 = 120; // > MAX_DUE_PER_TICK (50): forces multi-tick draining.
+    let ids: Vec<Vec<u8>> = (0..n)
+        .map(|i| {
+            create_collection(&pic, canister, &km, i + 1, DURATION)
+                .unwrap()
+                .collection_id
+        })
+        .collect();
+
+    pic.advance_time(std::time::Duration::from_secs(DURATION + 5));
+    // Several ticks: the first caps out, each schedules a 1s follow-up. Advance
+    // a second between ticks so the re-armed timer is due.
+    for _ in 0..6 {
+        pic.tick();
+        pic.advance_time(std::time::Duration::from_secs(2));
+    }
+
+    for id in &ids {
+        assert_eq!(
+            collection_state(&fetch_collection(&pic, canister, id)).state,
+            conditional_funding::StateView::Decided {
+                outcome: conditional_funding::OutcomeView::Refund
+            },
+            "every collection in the burst finalized"
+        );
+    }
+}
