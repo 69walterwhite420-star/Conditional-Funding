@@ -1,0 +1,4 @@
+// Update surface is frozen by docs/standards.md: only
+// {create_collection, released, vote, request_signature} may ever appear
+// as non-query methods. Grows stage by stage; empty at G0.
+service : {}

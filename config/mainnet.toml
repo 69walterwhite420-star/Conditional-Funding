@@ -1,0 +1,12 @@
+# Сбор — mainnet profile.
+#
+# Те же ключи, что в testnet.toml (docs/game-spec.md §9).
+#
+# Заполняется на G5: solana-mainnet из mainnet-профилей ядра и фабрики,
+# principal боевого crown-index, финальные approval_threshold и
+# quorum_weight по опыту devnet. До готовности платформы здесь только ключи.
+
+threshold_key = "key_1"
+voting_period = 3600
+approval_threshold = 5000
+quorum_weight = 1000000
