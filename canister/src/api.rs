@@ -1,0 +1,182 @@
+//! The Candid surface. Updates are exactly the frozen allowlist; every one
+//! authorizes by wallet signature, never by principal. Queries are free,
+//! permissionless, and `get_collection` carries certificate + witness.
+
+use candid::CandidType;
+use conditional_funding_logic as logic;
+use serde::Deserialize;
+use serde_bytes::ByteBuf;
+
+use crate::auth;
+
+fn step_error_text(error: logic::StepError) -> String {
+    match error {
+        logic::StepError::InvalidTransition => "invalid transition",
+        logic::StepError::WeightBelowThreshold => "vote weight below threshold",
+        logic::StepError::DuplicateVoter => "duplicate voter",
+        logic::StepError::Overflow => "arithmetic overflow",
+    }
+    .to_string()
+}
+
+fn create_error_text(error: logic::CreateError) -> String {
+    match error {
+        logic::CreateError::DurationOutOfRange => "duration out of range",
+        logic::CreateError::ThresholdOutOfRange => "approval threshold out of range",
+    }
+    .to_string()
+}
+
+fn canister_id() -> Vec<u8> {
+    ic_cdk::api::canister_self().as_slice().to_vec()
+}
+
+fn profile() -> logic::Profile {
+    logic::Profile {
+        voting_period: crate::VOTING_PERIOD,
+        approval_threshold: crate::APPROVAL_THRESHOLD,
+        quorum_weight: crate::QUORUM_WEIGHT,
+    }
+}
+
+// ---- updates -----------------------------------------------------------------
+
+#[derive(CandidType, Deserialize)]
+pub struct CreateArg {
+    pub chain: String,
+    pub km: ByteBuf,
+    pub km_nonce: u64,
+    pub goal: u64,
+    pub duration: u64,
+    pub signature: ByteBuf,
+}
+
+/// Opens a collection: derives collection_id from (canister, km, km_nonce),
+/// checks the KM's signature over (collection_id, goal, duration), fetches
+/// the collection's own resolver key at derivation path [collection_id] and
+/// births the machine in FUNDING (docs/game-spec.md §2, §4).
+#[ic_cdk::update]
+async fn create_collection(arg: CreateArg) -> Result<ByteBuf, String> {
+    auth::spec_of(&arg.chain).map_err(|e| e.text().to_string())?;
+    let collection_id = auth::derive_collection_id(&canister_id(), &arg.km, arg.km_nonce)
+        .map_err(|e| e.text().to_string())?;
+    let key = crate::collection_key(&arg.chain, &collection_id);
+    if crate::collection_exists(&key) {
+        return Err("collection already exists".to_string());
+    }
+
+    let message = auth::collection_message(
+        &arg.chain,
+        &canister_id(),
+        &collection_id,
+        auth::ACTION_CREATE,
+        &auth::create_payload(arg.goal, arg.duration),
+    );
+    auth::verify_wallet_signature(&message, &arg.signature, &arg.km)
+        .map_err(|e| e.text().to_string())?;
+
+    // Validate the handles before paying for the key derivation call; the
+    // real birth happens after the await with a fresh clock.
+    logic::create(crate::now_seconds(), &profile(), arg.duration).map_err(create_error_text)?;
+
+    let resolver = crate::sign::collection_resolver(&collection_id).await?;
+
+    // The key call yielded execution: another message may have created the
+    // same collection across the await. The stored record must never flip.
+    if crate::collection_exists(&key) {
+        return Err("collection already exists".to_string());
+    }
+    let collection =
+        logic::create(crate::now_seconds(), &profile(), arg.duration).map_err(create_error_text)?;
+
+    let mut record = crate::CollectionRecord {
+        chain: arg.chain,
+        collection_id: ByteBuf::from(collection_id.to_vec()),
+        km: arg.km,
+        km_nonce: arg.km_nonce,
+        goal: arg.goal,
+        resolver: ByteBuf::from(resolver),
+        created_at: collection.created_at,
+        duration: collection.duration,
+        voting_period: collection.voting_period,
+        approval_threshold: collection.approval_threshold,
+        quorum_weight: collection.quorum_weight,
+        state: crate::state_to_view(&collection.state),
+        votes: Vec::new(),
+    };
+    record.absorb(&collection);
+    crate::save_collection(&record);
+    Ok(ByteBuf::from(collection_id.to_vec()))
+}
+
+#[derive(CandidType, Deserialize)]
+pub struct ReleasedArg {
+    pub chain: String,
+    pub collection_id: ByteBuf,
+    pub signature: ByteBuf,
+}
+
+/// The KM's only move: "I released" — closes funding, opens voting. Not a
+/// payout button (docs/game-spec.md §4). Time transitions that became due
+/// persist even when the action itself is rejected.
+#[ic_cdk::update]
+fn released(arg: ReleasedArg) -> Result<(), String> {
+    let key = crate::collection_key(&arg.chain, &arg.collection_id);
+    let mut record =
+        crate::load_collection(&key).ok_or_else(|| "unknown collection".to_string())?;
+
+    let message = auth::collection_message(
+        &arg.chain,
+        &canister_id(),
+        &arg.collection_id,
+        auth::ACTION_RELEASED,
+        &[],
+    );
+    auth::verify_wallet_signature(&message, &arg.signature, &record.km)
+        .map_err(|e| e.text().to_string())?;
+
+    let mut collection = record.to_logic();
+    let result = logic::step(
+        &mut collection,
+        logic::Action::Released,
+        crate::now_seconds(),
+    );
+    record.absorb(&collection);
+    crate::save_collection(&record);
+    result.map_err(step_error_text)
+}
+
+// ---- queries -----------------------------------------------------------------
+
+#[derive(CandidType, Deserialize)]
+pub struct CertifiedCollection {
+    /// The exact stored candid bytes of CollectionRecord; the witness pins
+    /// their sha256, the certificate signs the witness root.
+    pub data: ByteBuf,
+    pub certificate: Option<ByteBuf>,
+    pub witness: ByteBuf,
+}
+
+#[ic_cdk::query]
+fn get_collection(chain: String, collection_id: ByteBuf) -> Option<CertifiedCollection> {
+    let key = crate::collection_key(&chain, &collection_id);
+    let data = crate::load_collection_bytes(&key)?;
+    Some(CertifiedCollection {
+        data: ByteBuf::from(data),
+        certificate: ic_cdk::api::data_certificate().map(ByteBuf::from),
+        witness: ByteBuf::from(crate::certify::witness(&key)),
+    })
+}
+
+#[ic_cdk::query]
+fn list_collections(chain: String, km: ByteBuf) -> Vec<ByteBuf> {
+    crate::collections_of_km(&chain, &km)
+        .into_iter()
+        .map(ByteBuf::from)
+        .collect()
+}
+
+#[ic_cdk::query]
+fn get_logic_version() -> u32 {
+    logic::LOGIC_VERSION
+}

@@ -1,4 +1,340 @@
-//! conditional-funding: the game canister. Grows stage by stage (docs/build-plan.md);
-//! at G0 it is an empty shell whose boundaries are already machine-checked.
+//! conditional-funding canister: collections, KM signatures, per-collection
+//! derived resolver keys, certified state (docs/game-spec.md).
+//!
+//! The update surface is frozen by the .did allowlist lint. Authorization is
+//! a wallet signature, never a principal. The canister moves no money, reads
+//! no external chains, keeps no registry of escrows or amounts; its clock
+//! drives the logic crate's machine.
 
-#![forbid(unsafe_code)]
+pub mod api;
+pub mod auth;
+pub mod certify;
+pub mod sign;
+
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+use candid::{CandidType, Decode, Encode};
+use conditional_funding_logic as logic;
+use ic_stable_structures::memory_manager::{MemoryId, MemoryManager, VirtualMemory};
+use ic_stable_structures::{DefaultMemoryImpl, StableBTreeMap};
+use serde::Deserialize;
+
+/// One chain the game serves; baked from config/ at build time.
+pub struct ChainSpec {
+    pub id: &'static str,
+    pub factory: &'static str,
+    /// Cluster-scoped verdict domain, part of the signed message.
+    pub domain: &'static str,
+}
+
+include!(concat!(env!("OUT_DIR"), "/profile.rs"));
+
+pub(crate) type Memory = VirtualMemory<DefaultMemoryImpl>;
+
+pub(crate) const COLLECTIONS_MEMORY: MemoryId = MemoryId::new(0);
+
+/// The timer only backstops "time first" inside every step: a late tick can
+/// delay a due transition, never corrupt it.
+const TICK_INTERVAL: Duration = Duration::from_secs(30);
+
+thread_local! {
+    static MEMORY_MANAGER: RefCell<MemoryManager<DefaultMemoryImpl>> =
+        RefCell::new(MemoryManager::init(DefaultMemoryImpl::default()));
+
+    /// Stored candid bytes of CollectionRecord, keyed by the length-prefixed
+    /// (chain, collection_id) pair.
+    static COLLECTIONS: RefCell<StableBTreeMap<Vec<u8>, Vec<u8>, Memory>> =
+        RefCell::new(StableBTreeMap::init(memory(COLLECTIONS_MEMORY)));
+
+    /// (due time, collection key) of every undecided collection; heap index
+    /// over stable truth, rebuilt on upgrade. Stale entries are harmless:
+    /// processing a collection recomputes its real due time.
+    static DUE: RefCell<BTreeSet<(u64, Vec<u8>)>> = const { RefCell::new(BTreeSet::new()) };
+}
+
+pub(crate) fn memory(id: MemoryId) -> Memory {
+    MEMORY_MANAGER.with_borrow(|manager| manager.get(id))
+}
+
+// ---- records ---------------------------------------------------------------
+
+/// Candid mirror of logic::State; conversion at the boundary, like every
+/// foreign type (the logic crate knows no candid).
+#[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub enum StateView {
+    #[serde(rename = "funding")]
+    Funding,
+    #[serde(rename = "voting")]
+    Voting { started_at: u64 },
+    #[serde(rename = "decided")]
+    Decided { outcome: OutcomeView },
+}
+
+#[derive(CandidType, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutcomeView {
+    #[serde(rename = "settle")]
+    Settle,
+    #[serde(rename = "refund")]
+    Refund,
+}
+
+#[derive(CandidType, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChoiceView {
+    #[serde(rename = "released")]
+    Released,
+    #[serde(rename = "not_released")]
+    NotReleased,
+}
+
+#[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct VoteView {
+    pub voter: serde_bytes::ByteBuf,
+    pub choice: ChoiceView,
+    pub weight: u128,
+}
+
+/// The whole stored truth about one collection. `data` of `get_collection`
+/// returns the exact candid bytes of this record; the witness hash pins them.
+#[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct CollectionRecord {
+    pub chain: String,
+    pub collection_id: serde_bytes::ByteBuf,
+    pub km: serde_bytes::ByteBuf,
+    pub km_nonce: u64,
+    /// Display value only: enters no transition, no check, no payout
+    /// (game-spec §9).
+    pub goal: u64,
+    /// The collection's own resolver: the Ed25519 pubkey of the threshold
+    /// key at derivation path [collection_id]. Escrows are born with it;
+    /// membership is this field (game-spec §2).
+    pub resolver: serde_bytes::ByteBuf,
+    pub created_at: u64,
+    pub duration: u64,
+    pub voting_period: u64,
+    /// Ten-thousandths of the weighted "yes" the verdict must strictly
+    /// exceed; snapshot of the profile at birth.
+    pub approval_threshold: u16,
+    pub quorum_weight: u128,
+    pub state: StateView,
+    pub votes: Vec<VoteView>,
+}
+
+pub(crate) fn state_to_view(state: &logic::State) -> StateView {
+    match state {
+        logic::State::Funding => StateView::Funding,
+        logic::State::Voting { started_at } => StateView::Voting {
+            started_at: *started_at,
+        },
+        logic::State::Decided { outcome } => StateView::Decided {
+            outcome: match outcome {
+                logic::Outcome::Settle => OutcomeView::Settle,
+                logic::Outcome::Refund => OutcomeView::Refund,
+            },
+        },
+    }
+}
+
+fn state_from_view(view: &StateView) -> logic::State {
+    match view {
+        StateView::Funding => logic::State::Funding,
+        StateView::Voting { started_at } => logic::State::Voting {
+            started_at: *started_at,
+        },
+        StateView::Decided { outcome } => logic::State::Decided {
+            outcome: match outcome {
+                OutcomeView::Settle => logic::Outcome::Settle,
+                OutcomeView::Refund => logic::Outcome::Refund,
+            },
+        },
+    }
+}
+
+impl CollectionRecord {
+    pub(crate) fn to_logic(&self) -> logic::Collection {
+        logic::Collection {
+            created_at: self.created_at,
+            duration: self.duration,
+            voting_period: self.voting_period,
+            approval_threshold: self.approval_threshold,
+            quorum_weight: self.quorum_weight,
+            state: state_from_view(&self.state),
+            votes: self
+                .votes
+                .iter()
+                .map(|vote| logic::Vote {
+                    voter: logic::Voter(vote.voter.to_vec()),
+                    choice: match vote.choice {
+                        ChoiceView::Released => logic::Choice::Released,
+                        ChoiceView::NotReleased => logic::Choice::NotReleased,
+                    },
+                    weight: vote.weight,
+                })
+                .collect(),
+        }
+    }
+
+    pub(crate) fn absorb(&mut self, collection: &logic::Collection) {
+        self.state = state_to_view(&collection.state);
+        self.votes = collection
+            .votes
+            .iter()
+            .map(|vote| VoteView {
+                voter: serde_bytes::ByteBuf::from(vote.voter.0.clone()),
+                choice: match vote.choice {
+                    logic::Choice::Released => ChoiceView::Released,
+                    logic::Choice::NotReleased => ChoiceView::NotReleased,
+                },
+                weight: vote.weight,
+            })
+            .collect();
+    }
+}
+
+// ---- storage ---------------------------------------------------------------
+
+/// The certified-tree key of a collection: lp(chain) ‖ lp(collection_id),
+/// u32 le length prefixes. Public — a witness verifier must rebuild it.
+pub fn collection_key(chain: &str, collection_id: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for part in [chain.as_bytes(), collection_id] {
+        out.extend((part.len() as u32).to_le_bytes());
+        out.extend_from_slice(part);
+    }
+    out
+}
+
+pub(crate) fn collection_exists(key: &[u8]) -> bool {
+    COLLECTIONS.with_borrow(|collections| collections.contains_key(&key.to_vec()))
+}
+
+pub(crate) fn load_collection_bytes(key: &[u8]) -> Option<Vec<u8>> {
+    COLLECTIONS.with_borrow(|collections| collections.get(&key.to_vec()))
+}
+
+pub(crate) fn load_collection(key: &[u8]) -> Option<CollectionRecord> {
+    load_collection_bytes(key).map(|bytes| decode_collection(&bytes))
+}
+
+fn decode_collection(bytes: &[u8]) -> CollectionRecord {
+    match Decode!(bytes, CollectionRecord) {
+        Ok(record) => record,
+        Err(_) => ic_cdk::trap("stable collections: undecodable record"),
+    }
+}
+
+/// Persists a record, refreshes the certified tree and the due index.
+/// The single write path: every collection mutation ends here.
+pub(crate) fn save_collection(record: &CollectionRecord) {
+    let key = collection_key(&record.chain, &record.collection_id);
+    let bytes = match Encode!(record) {
+        Ok(bytes) => bytes,
+        Err(_) => ic_cdk::trap("collection record: encode failed"),
+    };
+    COLLECTIONS.with_borrow_mut(|collections| collections.insert(key.clone(), bytes.clone()));
+    certify::upsert(&key, &bytes);
+    if let Some(due) = due_of(record) {
+        DUE.with_borrow_mut(|set| set.insert((due, key)));
+    }
+}
+
+fn due_of(record: &CollectionRecord) -> Option<u64> {
+    match record.state {
+        StateView::Funding => Some(record.created_at.saturating_add(record.duration)),
+        StateView::Voting { started_at } => Some(started_at.saturating_add(record.voting_period)),
+        StateView::Decided { .. } => None,
+    }
+}
+
+pub(crate) fn collections_of_km(chain: &str, km: &[u8]) -> Vec<Vec<u8>> {
+    COLLECTIONS.with_borrow(|collections| {
+        collections
+            .iter()
+            .map(|entry| decode_collection(&entry.value()))
+            .filter(|record| record.chain == chain && record.km.as_slice() == km)
+            .map(|record| record.collection_id.to_vec())
+            .collect()
+    })
+}
+
+// ---- time ------------------------------------------------------------------
+
+pub(crate) fn now_seconds() -> u64 {
+    ic_cdk::api::time() / 1_000_000_000
+}
+
+/// Applies due time transitions to every collection whose due moment has
+/// passed. Saving re-inserts the collection's next due time, so an expiring
+/// funding window and an ending voting window are handled alike.
+fn process_due(now: u64) {
+    loop {
+        let entry = DUE.with_borrow(|set| set.first().cloned());
+        let Some((due, key)) = entry else { break };
+        if due > now {
+            break;
+        }
+        DUE.with_borrow_mut(|set| set.remove(&(due, key.clone())));
+        let Some(mut record) = load_collection(&key) else {
+            continue;
+        };
+        let mut collection = record.to_logic();
+        // On success the state advances and is re-saved. A failed tick (only
+        // an unreachable arithmetic overflow) leaves the record untouched and
+        // out of the due index — never re-inserting a past-due entry that
+        // would spin this loop.
+        if logic::step(&mut collection, logic::Action::Tick, now).is_ok() {
+            record.absorb(&collection);
+            save_collection(&record);
+        }
+    }
+}
+
+fn schedule_tick(delay: Duration) {
+    let now = ic_cdk::api::time();
+    ic_cdk::api::global_timer_set(now.saturating_add(delay.as_nanos() as u64));
+}
+
+// ---- lifecycle ---------------------------------------------------------------
+
+#[ic_cdk::init]
+fn init() {
+    if let Err(error) = auth::validate_config() {
+        ic_cdk::trap(error.text());
+    }
+    certify::recertify();
+    schedule_tick(Duration::from_secs(1));
+}
+
+#[ic_cdk::post_upgrade]
+fn post_upgrade() {
+    if let Err(error) = auth::validate_config() {
+        ic_cdk::trap(error.text());
+    }
+    certify::rebuild(COLLECTIONS.with_borrow(|collections| {
+        collections
+            .iter()
+            .map(|entry| (entry.key().clone(), entry.value().clone()))
+            .collect::<Vec<_>>()
+            .into_iter()
+    }));
+    COLLECTIONS.with_borrow(|collections| {
+        for entry in collections.iter() {
+            let record = decode_collection(&entry.value());
+            if let Some(due) = due_of(&record) {
+                DUE.with_borrow_mut(|set| {
+                    set.insert((due, entry.key().clone()));
+                });
+            }
+        }
+    });
+    schedule_tick(Duration::from_secs(1));
+}
+
+#[cfg_attr(target_family = "wasm", unsafe(export_name = "canister_global_timer"))]
+#[allow(dead_code)]
+fn global_timer() {
+    // Re-arm first: a trap inside processing must not stop the schedule.
+    schedule_tick(TICK_INTERVAL);
+    process_due(now_seconds());
+}
