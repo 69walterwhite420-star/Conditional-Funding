@@ -19,7 +19,7 @@ pub const LOGIC_VERSION: u32 = 1;
 
 /// All times are unix seconds; time is always an argument, never a syscall.
 /// The KM's window to press "released" runs from creation.
-pub const MIN_DURATION: u64 = 3_600; // 1 hour
+pub const MIN_DURATION: u64 = 60; // 1 minute
 pub const MAX_DURATION: u64 = 7_776_000; // 90 days
 
 /// The profile values a collection snapshots at birth (docs/game-spec.md §9).

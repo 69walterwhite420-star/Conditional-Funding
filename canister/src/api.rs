@@ -219,6 +219,66 @@ async fn vote(arg: VoteArg) -> Result<(), String> {
     result.map_err(step_error_text)
 }
 
+#[derive(CandidType, Deserialize)]
+pub struct RequestSignatureArg {
+    pub chain: String,
+    pub collection_id: ByteBuf,
+    pub donor: ByteBuf,
+    pub gross: u64,
+    pub deadline: u64,
+    pub nonce: u64,
+}
+
+#[derive(CandidType, Deserialize, Debug)]
+pub struct SignedVerdict {
+    pub escrow: ByteBuf,
+    pub outcome: crate::OutcomeView,
+    pub signature: ByteBuf,
+}
+
+/// The signature on demand (docs/game-spec.md §7). Permissionless: the right
+/// is the derivation arithmetic, not who sends the call. `km` and `resolver` come
+/// from the collection record, so a foreign km or resolver is underivable by
+/// construction; nothing is stored — a retry re-signs the same recorded
+/// outcome, and two outcomes for one collection never exist.
+#[ic_cdk::update]
+async fn request_signature(arg: RequestSignatureArg) -> Result<SignedVerdict, String> {
+    let spec = auth::spec_of(&arg.chain).map_err(|e| e.text().to_string())?;
+    let key = crate::collection_key(&arg.chain, &arg.collection_id);
+    let record = crate::load_collection(&key).ok_or_else(|| "unknown collection".to_string())?;
+    let crate::StateView::Decided { outcome } = record.state else {
+        return Err("collection not decided".to_string());
+    };
+
+    let escrow = auth::derive_escrow(
+        spec,
+        &arg.donor,
+        &record.km,
+        arg.gross,
+        arg.deadline,
+        &record.resolver,
+        arg.nonce,
+    )
+    .map_err(|e| e.text().to_string())?;
+
+    // The contract outcome index of the recorded verdict (factory-spec §2.2).
+    let outcome_byte = match outcome {
+        crate::OutcomeView::Settle => 0u8,
+        crate::OutcomeView::Refund => 1u8,
+    };
+    let program = bs58::decode(spec.factory)
+        .into_vec()
+        .map_err(|_| "malformed factory program id")?;
+    let message = crate::sign::verdict_message(spec.domain, &program, &escrow, outcome_byte);
+    let signature =
+        crate::sign::sign_verdict(&record.collection_id, &record.resolver, &message).await?;
+    Ok(SignedVerdict {
+        escrow: ByteBuf::from(escrow),
+        outcome,
+        signature: ByteBuf::from(signature),
+    })
+}
+
 // ---- queries -----------------------------------------------------------------
 
 #[derive(CandidType, Deserialize)]
@@ -247,6 +307,14 @@ fn list_collections(chain: String, km: ByteBuf) -> Vec<ByteBuf> {
         .into_iter()
         .map(ByteBuf::from)
         .collect()
+}
+
+/// The RESOLVER birth field for escrows of one collection: its derived
+/// Ed25519 pubkey. Every contributor needs it to call `create_escrow`.
+#[ic_cdk::query]
+fn get_resolver(chain: String, collection_id: ByteBuf) -> Option<ByteBuf> {
+    let record = crate::load_collection(&crate::collection_key(&chain, &collection_id))?;
+    Some(record.resolver)
 }
 
 #[ic_cdk::query]

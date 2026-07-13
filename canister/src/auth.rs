@@ -32,6 +32,8 @@ pub enum AuthError {
     BadFieldLength,
     BadSignature,
     MalformedConfig,
+    DeadlineOverflow,
+    NoAddress,
 }
 
 impl AuthError {
@@ -41,6 +43,8 @@ impl AuthError {
             AuthError::BadFieldLength => "bad field length",
             AuthError::BadSignature => "bad signature",
             AuthError::MalformedConfig => "malformed chain config",
+            AuthError::DeadlineOverflow => "deadline does not fit the chain",
+            AuthError::NoAddress => "escrow address does not exist",
         }
     }
 }
@@ -108,6 +112,47 @@ pub fn derive_collection_id(
     hasher.update(km);
     hasher.update(km_nonce.to_le_bytes());
     Ok(hasher.finalize().into())
+}
+
+/// The escrow address of one contribution, derived from the declared birth
+/// fields with the same arithmetic the core's indexer uses (game-spec §7,
+/// factory-spec §4). `km` and `resolver` come from the collection record,
+/// never from the requester. A wrong declaration derives an address where no
+/// escrow will ever exist — a verdict for it is harmless.
+pub fn derive_escrow(
+    spec: &ChainSpec,
+    donor: &[u8],
+    km: &[u8],
+    gross: u64,
+    deadline: u64,
+    resolver: &[u8],
+    nonce: u64,
+) -> Result<Vec<u8>, AuthError> {
+    let donor: [u8; 32] = donor.try_into().map_err(|_| AuthError::BadFieldLength)?;
+    let km: [u8; 32] = km.try_into().map_err(|_| AuthError::BadFieldLength)?;
+    let resolver: [u8; 32] = resolver.try_into().map_err(|_| AuthError::BadFieldLength)?;
+    // The on-chain program takes deadline as i64.
+    let deadline = i64::try_from(deadline).map_err(|_| AuthError::DeadlineOverflow)?;
+    // salt = sha256(donor ‖ streamer ‖ gross_le ‖ deadline_le ‖ resolver ‖
+    // nonce_le) — exactly the two-outcome program's birth_salt; the km is
+    // the streamer of every escrow in the collection.
+    let mut hasher = Sha256::new();
+    hasher.update(donor);
+    hasher.update(km);
+    hasher.update(gross.to_le_bytes());
+    hasher.update(deadline.to_le_bytes());
+    hasher.update(resolver);
+    hasher.update(nonce.to_le_bytes());
+    let salt: [u8; 32] = hasher.finalize().into();
+
+    let program: [u8; 32] = bs58::decode(spec.factory)
+        .into_vec()
+        .ok()
+        .and_then(|b| b.try_into().ok())
+        .ok_or(AuthError::MalformedConfig)?;
+    let (address, _bump) = crown_derive::solana_pda_address(program, &[b"escrow", &salt])
+        .ok_or(AuthError::NoAddress)?;
+    Ok(address.to_vec())
 }
 
 /// Verifies a wallet signature over `message` by `signer` — the wallet's
@@ -291,5 +336,73 @@ mod tests {
     #[test]
     fn baked_config_is_valid() {
         validate_config().unwrap();
+    }
+
+    // ---- escrow derivation ------------------------------------------------
+
+    fn spec() -> ChainSpec {
+        ChainSpec {
+            id: "solana-devnet",
+            factory: "4VNAQAtgaUKCxn8ESzZsq5QPkGCypvXcsC6ehgLYY1zN",
+            domain: "crown:two-outcome:solana-devnet",
+        }
+    }
+
+    // Frozen cross-tool vector: salt is sha256 over the exact byte concat,
+    // computed independently with python3 hashlib over
+    // donor ‖ km ‖ u64le(1000000) ‖ i64le(1900000000) ‖ resolver ‖ u64le(7);
+    // the PDA arithmetic itself is parity-tested inside crown-derive.
+    const SALT_VECTOR: &str = "afcf96c22076785f4be1e9d7a94a78e1f3e9e6ec5e8c7709ef786e9a294972ed";
+
+    #[test]
+    fn escrow_matches_reference_salt() {
+        let donor = [0x11; 32];
+        let km = [0x22; 32];
+        let resolver = [0x33; 32];
+        let escrow =
+            derive_escrow(&spec(), &donor, &km, 1_000_000, 1_900_000_000, &resolver, 7).unwrap();
+
+        let mut hasher = Sha256::new();
+        hasher.update(donor);
+        hasher.update(km);
+        hasher.update(1_000_000u64.to_le_bytes());
+        hasher.update(1_900_000_000i64.to_le_bytes());
+        hasher.update(resolver);
+        hasher.update(7u64.to_le_bytes());
+        let salt: [u8; 32] = hasher.finalize().into();
+        let expected_salt: Vec<u8> = SALT_VECTOR
+            .as_bytes()
+            .chunks(2)
+            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+            .collect();
+        assert_eq!(salt.to_vec(), expected_salt);
+
+        let program: [u8; 32] = bs58::decode(spec().factory)
+            .into_vec()
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let (expected, _) = crown_derive::solana_pda_address(program, &[b"escrow", &salt]).unwrap();
+        assert_eq!(escrow, expected.to_vec());
+    }
+
+    #[test]
+    fn escrow_derivation_rejects_bad_inputs() {
+        assert_eq!(
+            derive_escrow(&spec(), &[0x11; 31], &[0x22; 32], 34, 1, &[0x33; 32], 0),
+            Err(AuthError::BadFieldLength)
+        );
+        assert_eq!(
+            derive_escrow(
+                &spec(),
+                &[0x11; 32],
+                &[0x22; 32],
+                34,
+                u64::MAX,
+                &[0x33; 32],
+                0
+            ),
+            Err(AuthError::DeadlineOverflow)
+        );
     }
 }

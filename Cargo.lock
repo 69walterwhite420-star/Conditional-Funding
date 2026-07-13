@@ -234,7 +234,9 @@ dependencies = [
  "bs58",
  "candid",
  "conditional-funding-logic",
+ "crown-derive",
  "ed25519-dalek",
+ "hex",
  "ic-cdk",
  "ic-cdk-management-canister",
  "ic-certification",
@@ -318,6 +320,13 @@ name = "crossbeam-utils"
 version = "0.8.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "61803da095bee82a81bb1a452ecc25d3b2f1416d1897eb86430c6159ef717c17"
+
+[[package]]
+name = "crown-derive"
+version = "0.1.0"
+dependencies = [
+ "sha2",
+]
 
 [[package]]
 name = "crypto-common"

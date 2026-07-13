@@ -50,8 +50,22 @@ type VoteArg = record {
   choice : Choice;
   signature : blob;
 };
+type RequestSignatureArg = record {
+  chain : text;
+  collection_id : blob;
+  donor : blob;
+  gross : nat64;
+  deadline : nat64;
+  nonce : nat64;
+};
+type SignedVerdict = record {
+  escrow : blob;
+  outcome : Outcome;
+  signature : blob;
+};
 type CreateResult = variant { Ok : blob; Err : text };
 type ActionResult = variant { Ok; Err : text };
+type SignatureResult = variant { Ok : SignedVerdict; Err : text };
 // Local-testing overrides; a mainnet-profile build traps on them.
 type Overrides = record { crown_index : opt principal };
 
@@ -59,7 +73,9 @@ service : (opt Overrides) -> {
   create_collection : (CreateArg) -> (CreateResult);
   released : (ReleasedArg) -> (ActionResult);
   vote : (VoteArg) -> (ActionResult);
+  request_signature : (RequestSignatureArg) -> (SignatureResult);
   get_collection : (text, blob) -> (opt CertifiedCollection) query;
+  get_resolver : (text, blob) -> (opt blob) query;
   list_collections : (text, blob) -> (vec blob) query;
   get_logic_version : () -> (nat32) query;
 }

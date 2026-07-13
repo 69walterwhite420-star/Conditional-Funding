@@ -1,0 +1,331 @@
+#!/usr/bin/env bash
+# G4 e2e (docs/build-plan.md): вердикты канистры против реального devnet.
+#
+# На одной локальной реплике: crown-index (читает реальный devnet) и игровая
+# канистра (threshold-ключ локальной реплики). Акты:
+#   1. прямой донат даёт донору репутацию — ей он потом голосует;
+#   2. коллекция K2 (refund): истекает без «выпустил» → вердикт refund;
+#      эскроу E3, деривуемый к ней, получает refund-подпись; подпись refund
+#      не открывает settle (негатив против контракта); claim(1) — деньги
+#      вернулись, Settled нет;
+#   3. эскроу E4 (вне игры, короткий дедлайн): refund() — Settled нет;
+#   4. коллекция K1 (settle): два вкладчика — донор (E1) и contributor2
+#      (E2) — «выпустил» → голос → вердикт settle → две подписи по
+#      требованию → claim(0) на каждом → 2 × Settled → книга начисляет
+#      КАЖДОМУ вкладчику его gross; подпись E1 не клеймит E2 (негатив);
+#   5. итог книги точен по обоим вкладчикам, аномалий ноль.
+#
+# С testnet-профилем (voting_period = 120 с) полный прогон ~10 минут.
+#
+# Usage: scripts/e2e-devnet.sh
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+SOL_RPC_URL=${SOL_RPC_URL:-https://api.devnet.solana.com}
+SOL_DONOR_KEYPAIR=${SOL_DONOR_KEYPAIR:-$HOME/.cache/crown-e2e/donor.json}
+# Постоянный ключ КМ (тот же стример, что в e2e условных заданий): выплаты
+# и рента его ATA остаются возвращаемыми между прогонами.
+SOL_KM_KEYPAIR=${SOL_KM_KEYPAIR:-$HOME/.cache/crown-e2e/streamer.json}
+# Постоянный второй вкладчик; финансируется от донора по необходимости.
+SOL_CONTRIB2_KEYPAIR=${SOL_CONTRIB2_KEYPAIR:-$HOME/.cache/crown-e2e/contributor2.json}
+CORE=$(cd ../../Crown-Core && pwd)
+
+VOTING_PERIOD=$(grep "^voting_period" config/testnet.toml | cut -d"=" -f2 | tr -d " ")
+MARGIN=259200
+# Суммы ужаты под остаток devnet-кошелька; донат покрывает testnet-кворум
+# 150000 с запасом.
+SOL_DONATE=200000
+E1_GROSS=30000
+E2_GROSS=20000
+E3_GROSS=10000
+E4_GROSS=5000
+K1_DURATION=1800
+K2_DURATION=60
+GOAL=1000000
+NONCE=$(date +%s)
+
+# ---- tooling ------------------------------------------------------------
+
+participant() { cargo run -q -p conditional-funding --example participant -- "$@"; }
+driver() { (cd e2e/solana-driver && cargo run -q -- "$@"); }
+
+blob_hex() { # hex -> candid-блоб \xx
+    python3 -c "import sys; h=sys.argv[1]; print(''.join(f'\\\\{h[i:i+2]}' for i in range(0,len(h),2)))" "$1"
+}
+b58_hex() { # base58 -> hex
+    python3 - "$1" <<'EOF'
+import sys
+A = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+s = sys.argv[1]; n = 0
+for c in s: n = n * 58 + A.index(c)
+b = n.to_bytes(32, "big")
+print(b.hex())
+EOF
+}
+opt_blob_hex() { # candid json (opt blob) со stdin -> hex или пусто
+    python3 -c "
+import json, sys
+v = json.load(sys.stdin)
+while isinstance(v, list) and len(v) == 1 and isinstance(v[0], (list, dict)): v = v[0]
+if not v: print(); sys.exit()
+if isinstance(v, list) and all(isinstance(b, int) for b in v):
+    print(''.join(f'{b:02x}' for b in v))
+elif isinstance(v, str):
+    print(v.removeprefix('0x'))
+else:
+    print()
+"
+}
+verdict_field() { # field со stdin (json ответа request_signature) -> hex/имя
+    python3 -c "
+import json, sys
+field = sys.argv[1]
+v = json.load(sys.stdin)
+while isinstance(v, list) and len(v) == 1: v = v[0]
+ok = v.get('Ok') if isinstance(v, dict) else None
+if not ok: print(); sys.exit()
+value = ok.get(field)
+if field == 'outcome':
+    print(next(iter(value)) if isinstance(value, dict) and value else '')
+elif isinstance(value, list) and value and all(isinstance(b, int) for b in value):
+    print(''.join(f'{b:02x}' for b in value))
+elif isinstance(value, str):
+    print(value.removeprefix('0x'))
+else:
+    print()
+" "$1"
+}
+
+game_call() { dfx canister call conditional-funding "$@"; }
+resolver_of() { # collection_id_hex
+    game_call get_resolver "(\"solana-devnet\", blob \"$(blob_hex "$1")\")" --query --output json | opt_blob_hex
+}
+reputation() { # payer_blob km_blob
+    dfx canister call crown-index get_reputation "(\"solana-devnet\", blob \"$1\", blob \"$2\")" \
+        --query | tr -d '(_ )' | sed 's/:nat//'
+}
+request_sig_json() { # collection_id_hex donor_hex gross deadline nonce
+    game_call request_signature "(record {
+        chain = \"solana-devnet\";
+        collection_id = blob \"$(blob_hex "$1")\";
+        donor = blob \"$(blob_hex "$2")\";
+        gross = $3;
+        deadline = $4;
+        nonce = $5 })" --output json
+}
+
+create_collection() { # km_nonce goal duration -> collection_id hex на stdout
+    local nonce=$1 goal=$2 duration=$3 cid payload message sig
+    cid=$(participant collection-id "$GAME_ID" "$KM_HEX" "$nonce")
+    payload=$(participant create-payload "$goal" "$duration")
+    message=$(participant collection-message solana-devnet "$GAME_ID" "$cid" 0 "$payload")
+    sig=$(participant sol-sign "$SOL_KM_KEYPAIR" "$message")
+    game_call create_collection "(record {
+        chain = \"solana-devnet\";
+        km = blob \"$(blob_hex "$KM_HEX")\";
+        km_nonce = $nonce;
+        goal = $goal;
+        duration = $duration;
+        signature = blob \"$(blob_hex "$sig")\" })" | tee /dev/stderr | grep -q Ok
+    echo "$cid"
+}
+released() { # collection_id_hex
+    local message sig
+    message=$(participant collection-message solana-devnet "$GAME_ID" "$1" 1 "")
+    sig=$(participant sol-sign "$SOL_KM_KEYPAIR" "$message")
+    game_call released "(record { chain = \"solana-devnet\";
+        collection_id = blob \"$(blob_hex "$1")\";
+        signature = blob \"$(blob_hex "$sig")\" })" | tee /dev/stderr | grep -q Ok
+}
+vote_released() { # collection_id_hex voter_keypair voter_hex
+    local message sig
+    message=$(participant collection-message solana-devnet "$GAME_ID" "$1" 2 "00")
+    sig=$(participant sol-sign "$2" "$message")
+    game_call vote "(record { chain = \"solana-devnet\";
+        collection_id = blob \"$(blob_hex "$1")\";
+        voter = blob \"$(blob_hex "$3")\";
+        choice = variant { released };
+        signature = blob \"$(blob_hex "$sig")\" })" | tee /dev/stderr | grep -q Ok
+}
+await_signature() { # collection_id_hex donor_hex gross deadline nonce expected_outcome -> sig hex
+    local json outcome sig
+    for _ in $(seq 1 30); do
+        json=$(request_sig_json "$1" "$2" "$3" "$4" "$5" 2>/dev/null) || { sleep 10; continue; }
+        outcome=$(echo "$json" | verdict_field outcome)
+        sig=$(echo "$json" | verdict_field signature)
+        if [ -n "$sig" ]; then
+            [ "$outcome" = "$6" ] || { echo "FAIL: outcome $outcome, expected $6" >&2; exit 1; }
+            echo "$json" | verdict_field escrow >&2
+            echo "$sig"
+            return
+        fi
+        sleep 10
+    done
+    echo "FAIL: signature for $1 never appeared" >&2
+    exit 1
+}
+
+# ---- config -------------------------------------------------------------
+
+core_value() { grep "^$1" "$CORE/config/testnet.toml" | head -1 | cut -d'=' -f2- | tr -d ' "' ; }
+SPLITTER=$(core_value splitter)
+USDC=$(core_value usdc)
+
+DONOR=$(solana-keygen pubkey "$SOL_DONOR_KEYPAIR")
+[ -f "$SOL_KM_KEYPAIR" ] || solana-keygen new --no-bip39-passphrase --silent -o "$SOL_KM_KEYPAIR"
+KM=$(solana-keygen pubkey "$SOL_KM_KEYPAIR")
+[ -f "$SOL_CONTRIB2_KEYPAIR" ] || solana-keygen new --no-bip39-passphrase --silent -o "$SOL_CONTRIB2_KEYPAIR"
+CONTRIB2=$(solana-keygen pubkey "$SOL_CONTRIB2_KEYPAIR")
+DONOR_HEX=$(b58_hex "$DONOR")
+KM_HEX=$(b58_hex "$KM")
+CONTRIB2_HEX=$(b58_hex "$CONTRIB2")
+
+echo "donor=$DONOR km=$KM contributor2=$CONTRIB2"
+
+echo "== fund contributor2 if needed"
+SOL_BAL=$(solana balance "$CONTRIB2" -u "$SOL_RPC_URL" | awk '{print $1}')
+if python3 -c "import sys; sys.exit(0 if float('$SOL_BAL') < 0.02 else 1)"; then
+    solana transfer -u "$SOL_RPC_URL" --keypair "$SOL_DONOR_KEYPAIR" \
+        --allow-unfunded-recipient "$CONTRIB2" 0.03
+fi
+USDC_BAL=$(driver balance "$SOL_RPC_URL" "$CONTRIB2")
+if [ "$USDC_BAL" -lt "$E2_GROSS" ]; then
+    spl-token transfer -u "$SOL_RPC_URL" --owner "$SOL_DONOR_KEYPAIR" \
+        --fee-payer "$SOL_DONOR_KEYPAIR" --fund-recipient --allow-unfunded-recipient \
+        "$USDC" 0.03 "$CONTRIB2"
+fi
+
+# ---- replica and canisters ------------------------------------------------
+
+echo "== build crown-index (local profile) and start the replica"
+SOL_SEED=$(curl -s "$SOL_RPC_URL" -X POST -H "Content-Type: application/json" -d "{
+    \"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getSignaturesForAddress\",
+    \"params\":[\"$SPLITTER\", {\"limit\": 1}]}" \
+    | python3 -c "import json,sys; print(json.load(sys.stdin)['result'][0]['signature'])")
+echo "cursor seed: $SOL_SEED"
+
+cat > "$CORE/config/local.toml" <<EOF
+# Generated by conditional-funding/scripts/e2e-devnet.sh; never committed.
+[[chain]]
+id        = "solana-devnet"
+source    = "Custom:$SOL_RPC_URL"
+consensus = "equality"
+splitter  = "$SPLITTER"
+usdc      = "$USDC"
+$(grep '^factories' "$CORE/config/testnet.toml")
+EOF
+(cd "$CORE" && CROWN_PROFILE=local \
+    CC_wasm32_unknown_unknown="$CORE/scripts/wasm-cc.sh" \
+    AR_wasm32_unknown_unknown="${AR_WASM32:-$HOME/.cache/solana/v1.53/platform-tools/llvm/bin/llvm-ar}" \
+    cargo build --target wasm32-unknown-unknown --release -p crown-index)
+
+dfx stop >/dev/null 2>&1 || true
+dfx start --clean --background
+trap 'dfx stop >/dev/null 2>&1 || true' EXIT
+dfx deploy sol_rpc
+dfx deploy crown-index --argument "(opt record {
+    sol_rpc = opt principal \"$(dfx canister id sol_rpc)\";
+    cursor_seed = opt vec { record { \"solana-devnet\"; \"$SOL_SEED\" } } })"
+dfx ledger fabricate-cycles --canister crown-index --t 100 >/dev/null
+dfx deploy conditional-funding --argument "(opt record {
+    crown_index = opt principal \"$(dfx canister id crown-index)\" })"
+dfx ledger fabricate-cycles --canister conditional-funding --t 100 >/dev/null
+GAME_ID=$(dfx canister id conditional-funding)
+
+DONOR_BLOB=$(blob_hex "$DONOR_HEX")
+KM_BLOB=$(blob_hex "$KM_HEX")
+CONTRIB2_BLOB=$(blob_hex "$CONTRIB2_HEX")
+
+# ---- acts -----------------------------------------------------------------
+
+echo "== direct donate: the reputation the donor will vote with"
+driver donate "$SOL_RPC_URL" "$SOL_DONOR_KEYPAIR" "$KM" "$SOL_DONATE"
+
+DEADLINE_LONG=$(($(date +%s) + K1_DURATION + VOTING_PERIOD + MARGIN + 600))
+
+echo "== act K2 (refund): the collection expires without a release"
+K2=$(create_collection "$NONCE" "$GOAL" "$K2_DURATION")
+R2=$(resolver_of "$K2")
+echo "collection K2=$K2 resolver=$R2"
+E3=$(driver create "$SOL_RPC_URL" "$SOL_DONOR_KEYPAIR" "$KM" "$E3_GROSS" "$DEADLINE_LONG" "$R2" "$NONCE")
+E3_HEX=$(b58_hex "$E3")
+echo "escrow E3=$E3"
+
+echo "== act E4, outside the game: refund() moves money, never the book"
+E4=$(driver create "$SOL_RPC_URL" "$SOL_DONOR_KEYPAIR" "$KM" "$E4_GROSS" $(($(date +%s) + 25)) "$R2" $((NONCE + 1)))
+echo "escrow E4=$E4"
+sleep 30
+driver refund "$SOL_RPC_URL" "$SOL_DONOR_KEYPAIR" "$E4"
+
+echo "== K2 verdict: refund by expiry, the signature on demand"
+SIG_E3=$(await_signature "$K2" "$DONOR_HEX" "$E3_GROSS" "$DEADLINE_LONG" "$NONCE" refund)
+
+echo "== negative: the refund signature does not open settle, on the real contract"
+if driver claim "$SOL_RPC_URL" "$SOL_DONOR_KEYPAIR" "$E3" 0 "$SIG_E3" "$R2" >/dev/null 2>&1; then
+    echo "FAIL: the refund signature opened outcome 0"; exit 1
+fi
+
+echo "== claim(1): the money returns, no Settled"
+BEFORE=$(driver balance "$SOL_RPC_URL" "$DONOR")
+driver claim "$SOL_RPC_URL" "$SOL_DONOR_KEYPAIR" "$E3" 1 "$SIG_E3" "$R2"
+[ "$(driver balance "$SOL_RPC_URL" "$DONOR")" = "$((BEFORE + E3_GROSS))" ] || { echo "FAIL: refund claim"; exit 1; }
+
+echo "== the donate ingest must land before the vote"
+REP=""
+for _ in $(seq 1 90); do
+    REP=$(reputation "$DONOR_BLOB" "$KM_BLOB")
+    echo "reputation: $REP/$SOL_DONATE"
+    [ "$REP" = "$SOL_DONATE" ] && break
+    sleep 10
+done
+[ "$REP" = "$SOL_DONATE" ] || { echo "FAIL: donate not ingested"; exit 1; }
+
+echo "== act K1 (settle): two contributors, one verdict"
+K1=$(create_collection $((NONCE + 2)) "$GOAL" "$K1_DURATION")
+R1=$(resolver_of "$K1")
+echo "collection K1=$K1 resolver=$R1"
+[ "$R1" != "$R2" ] || { echo "FAIL: resolvers must differ per collection"; exit 1; }
+E1=$(driver create "$SOL_RPC_URL" "$SOL_DONOR_KEYPAIR" "$KM" "$E1_GROSS" "$DEADLINE_LONG" "$R1" $((NONCE + 3)))
+echo "escrow E1=$E1 (donor)"
+E2=$(driver create "$SOL_RPC_URL" "$SOL_CONTRIB2_KEYPAIR" "$KM" "$E2_GROSS" "$DEADLINE_LONG" "$R1" $((NONCE + 4)))
+echo "escrow E2=$E2 (contributor2)"
+
+released "$K1"
+VOTING_STARTED=$(date +%s)
+vote_released "$K1" "$SOL_DONOR_KEYPAIR" "$DONOR_HEX"
+
+echo "== wait out the voting period, then the settle signatures"
+ELAPSED=$(($(date +%s) - VOTING_STARTED))
+[ "$ELAPSED" -lt "$VOTING_PERIOD" ] && { echo "sleeping $((VOTING_PERIOD - ELAPSED + 60))s"; sleep $((VOTING_PERIOD - ELAPSED + 60)); }
+SIG_E1=$(await_signature "$K1" "$DONOR_HEX" "$E1_GROSS" "$DEADLINE_LONG" $((NONCE + 3)) settle)
+SIG_E2=$(await_signature "$K1" "$CONTRIB2_HEX" "$E2_GROSS" "$DEADLINE_LONG" $((NONCE + 4)) settle)
+
+echo "== negative: E1's signature does not claim E2"
+if driver claim "$SOL_RPC_URL" "$SOL_DONOR_KEYPAIR" "$E2" 0 "$SIG_E1" "$R1" >/dev/null 2>&1; then
+    echo "FAIL: a foreign escrow accepted the signature"; exit 1
+fi
+
+echo "== claim(0) on both escrows: one verdict moves both, through the splitter"
+KM_BEFORE=$(driver balance "$SOL_RPC_URL" "$KM")
+driver claim "$SOL_RPC_URL" "$SOL_DONOR_KEYPAIR" "$E1" 0 "$SIG_E1" "$R1"
+driver claim "$SOL_RPC_URL" "$SOL_DONOR_KEYPAIR" "$E2" 0 "$SIG_E2" "$R1"
+EXPECTED=$((KM_BEFORE + E1_GROSS * 97 / 100 + E2_GROSS * 97 / 100))
+[ "$(driver balance "$SOL_RPC_URL" "$KM")" = "$EXPECTED" ] || { echo "FAIL: km payout"; exit 1; }
+
+echo "== the book credits EACH contributor separately"
+DONOR_TOTAL=$((SOL_DONATE + E1_GROSS))
+REP=""
+for _ in $(seq 1 90); do
+    REP=$(reputation "$DONOR_BLOB" "$KM_BLOB")
+    REP2=$(reputation "$CONTRIB2_BLOB" "$KM_BLOB")
+    echo "book: donor $REP/$DONOR_TOTAL contributor2 $REP2/$E2_GROSS"
+    [ "$REP" = "$DONOR_TOTAL" ] && [ "$REP2" = "$E2_GROSS" ] && break
+    sleep 10
+done
+[ "$REP" = "$DONOR_TOTAL" ] || { echo "FAIL: donor attribution"; exit 1; }
+[ "$REP2" = "$E2_GROSS" ] || { echo "FAIL: contributor2 attribution"; exit 1; }
+
+ANOMALIES=$(dfx canister call crown-index get_anomaly_count --query | tr -d '(_ )' | sed 's/:nat64//')
+[ "$ANOMALIES" = "0" ] || { echo "FAIL: anomaly count = $ANOMALIES"; exit 1; }
+
+echo "e2e devnet OK"
