@@ -48,7 +48,7 @@ conditional-funding/
 └─ scripts/
 ```
 
-Зависимости строго в одну сторону: `canister → logic`, `canister → crown-derive` (внешний крейт из `crown-factory`, path-зависимость на working tree `../../Crown-Factory/derive`; ветки репозиториев согласуй). Обратных нет. `logic` не знает про ICP, про чейны, про криптографию, про Candid.
+Зависимости строго в одну сторону: `canister → logic`, `canister → crown-derive` + `crown-salt` (внешние крейты из `crown-factory`, path-зависимости на working tree; ветки репозиториев согласуй). Обратных нет. `logic` не знает про ICP, про чейны, про криптографию, про Candid.
 
 ## Как работать
 
