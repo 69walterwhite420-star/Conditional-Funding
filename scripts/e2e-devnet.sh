@@ -31,6 +31,8 @@ SOL_CONTRIB2_KEYPAIR=${SOL_CONTRIB2_KEYPAIR:-$HOME/.cache/crown-e2e/contributor2
 CORE=$(cd ../../Crown-Core && pwd)
 
 VOTING_PERIOD=$(grep "^voting_period" config/testnet.toml | cut -d"=" -f2 | tr -d " ")
+FEE_BPS=$(grep "^fee_bps" config/testnet.toml | cut -d"=" -f2 | tr -d " ")
+FEE_WALLET=$(grep "^fee_wallet" config/testnet.toml | cut -d'"' -f2)
 MARGIN=259200
 # Суммы ужаты под остаток devnet-кошелька; донат покрывает testnet-кворум
 # 150000 с запасом.
@@ -247,12 +249,12 @@ echo "== act K2 (refund): the collection expires without a release"
 K2=$(create_collection "$NONCE" "$GOAL" "$K2_DURATION")
 R2=$(resolver_of "$K2")
 echo "collection K2=$K2 resolver=$R2"
-E3=$(driver create "$SOL_RPC_URL" "$SOL_DONOR_KEYPAIR" "$KM" "$E3_GROSS" "$DEADLINE_LONG" "$R2" "$NONCE")
+E3=$(driver create "$SOL_RPC_URL" "$SOL_DONOR_KEYPAIR" "$KM" "$E3_GROSS" "$DEADLINE_LONG" "$R2" "$FEE_BPS" "$FEE_WALLET" "$NONCE")
 E3_HEX=$(b58_hex "$E3")
 echo "escrow E3=$E3"
 
 echo "== act E4, outside the game: refund() moves money, never the book"
-E4=$(driver create "$SOL_RPC_URL" "$SOL_DONOR_KEYPAIR" "$KM" "$E4_GROSS" $(($(date +%s) + 25)) "$R2" $((NONCE + 1)))
+E4=$(driver create "$SOL_RPC_URL" "$SOL_DONOR_KEYPAIR" "$KM" "$E4_GROSS" $(($(date +%s) + 25)) "$R2" "$FEE_BPS" "$FEE_WALLET" $((NONCE + 1)))
 echo "escrow E4=$E4"
 sleep 30
 driver refund "$SOL_RPC_URL" "$SOL_DONOR_KEYPAIR" "$E4"
@@ -285,9 +287,9 @@ K1=$(create_collection $((NONCE + 2)) "$GOAL" "$K1_DURATION")
 R1=$(resolver_of "$K1")
 echo "collection K1=$K1 resolver=$R1"
 [ "$R1" != "$R2" ] || { echo "FAIL: resolvers must differ per collection"; exit 1; }
-E1=$(driver create "$SOL_RPC_URL" "$SOL_DONOR_KEYPAIR" "$KM" "$E1_GROSS" "$DEADLINE_LONG" "$R1" $((NONCE + 3)))
+E1=$(driver create "$SOL_RPC_URL" "$SOL_DONOR_KEYPAIR" "$KM" "$E1_GROSS" "$DEADLINE_LONG" "$R1" "$FEE_BPS" "$FEE_WALLET" $((NONCE + 3)))
 echo "escrow E1=$E1 (donor)"
-E2=$(driver create "$SOL_RPC_URL" "$SOL_CONTRIB2_KEYPAIR" "$KM" "$E2_GROSS" "$DEADLINE_LONG" "$R1" $((NONCE + 4)))
+E2=$(driver create "$SOL_RPC_URL" "$SOL_CONTRIB2_KEYPAIR" "$KM" "$E2_GROSS" "$DEADLINE_LONG" "$R1" "$FEE_BPS" "$FEE_WALLET" $((NONCE + 4)))
 echo "escrow E2=$E2 (contributor2)"
 
 released "$K1"
@@ -309,21 +311,25 @@ echo "== claim(0) on both escrows: one verdict moves both, through the splitter"
 KM_BEFORE=$(driver balance "$SOL_RPC_URL" "$KM")
 driver claim "$SOL_RPC_URL" "$SOL_DONOR_KEYPAIR" "$E1" 0 "$SIG_E1" "$R1"
 driver claim "$SOL_RPC_URL" "$SOL_DONOR_KEYPAIR" "$E2" 0 "$SIG_E2" "$R1"
-EXPECTED=$((KM_BEFORE + E1_GROSS * 97 / 100 + E2_GROSS * 97 / 100))
+E1_PAYOUT=$((E1_GROSS - E1_GROSS * FEE_BPS / 10000))
+E2_PAYOUT=$((E2_GROSS - E2_GROSS * FEE_BPS / 10000))
+EXPECTED=$((KM_BEFORE + E1_PAYOUT + E2_PAYOUT))
 [ "$(driver balance "$SOL_RPC_URL" "$KM")" = "$EXPECTED" ] || { echo "FAIL: km payout"; exit 1; }
 
 echo "== the book credits EACH contributor separately"
-DONOR_TOTAL=$((SOL_DONATE + E1_GROSS))
+# The book sees what reached the KM: the direct donate whole, each
+# settlement net of the game's fee.
+DONOR_TOTAL=$((SOL_DONATE + E1_GROSS - E1_GROSS * FEE_BPS / 10000))
 REP=""
 for _ in $(seq 1 90); do
     REP=$(reputation "$DONOR_BLOB" "$KM_BLOB")
     REP2=$(reputation "$CONTRIB2_BLOB" "$KM_BLOB")
-    echo "book: donor $REP/$DONOR_TOTAL contributor2 $REP2/$E2_GROSS"
-    [ "$REP" = "$DONOR_TOTAL" ] && [ "$REP2" = "$E2_GROSS" ] && break
+    echo "book: donor $REP/$DONOR_TOTAL contributor2 $REP2/$E2_PAYOUT"
+    [ "$REP" = "$DONOR_TOTAL" ] && [ "$REP2" = "$E2_PAYOUT" ] && break
     sleep 10
 done
 [ "$REP" = "$DONOR_TOTAL" ] || { echo "FAIL: donor attribution"; exit 1; }
-[ "$REP2" = "$E2_GROSS" ] || { echo "FAIL: contributor2 attribution"; exit 1; }
+[ "$REP2" = "$E2_PAYOUT" ] || { echo "FAIL: contributor2 attribution"; exit 1; }
 
 ANOMALIES=$(dfx canister call crown-index get_anomaly_count --query | tr -d '(_ )' | sed 's/:nat64//')
 [ "$ANOMALIES" = "0" ] || { echo "FAIL: anomaly count = $ANOMALIES"; exit 1; }

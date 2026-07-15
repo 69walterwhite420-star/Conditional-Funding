@@ -24,5 +24,9 @@ quorum_weight = 150000
 
 [[chain]]
 id      = "solana-devnet"
-factory = "4VNAQAtgaUKCxn8ESzZsq5QPkGCypvXcsC6ehgLYY1zN"
+factory = "83f7ziVs5VeQ8xiDka8zczbfJT4WcxsXQ18cqWwmV5ur"
 domain  = "crown:two-outcome:solana-devnet"
+# Прейскурант игры (factory-spec §2.1): поля рождения каждого её эскроу,
+# часть соли. Комиссию снимает сам эскроу при расчёте; возвраты бесплатны.
+fee_bps    = 300
+fee_wallet = "3it64t7KXNip1C1BRYNh8ygeKyujWnaQrPSj3hV9TWbE"

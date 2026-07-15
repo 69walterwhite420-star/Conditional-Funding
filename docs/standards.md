@@ -8,7 +8,7 @@
 |---|---|---|
 | `logic` не делает I/O | ноль зависимостей, время — аргумент | `cargo tree -p conditional-funding-logic` печатает один крейт; `grep -rE 'ic_cdk\|std::(fs\|net\|time)\|reqwest' logic/src/` пусто |
 | `logic` не знает про чейн и криптографию | адреса — непрозрачные байты | `grep -riE 'solana\|ed25519\|sha256\|candid' logic/src/` пусто |
-| Канистра не двигает деньги | нет переводов, нет знания о сплиттере и флоре | `grep -riE 'transfer\|approve\|splitter\|fee\|bps\|treasury' canister/src/` пусто |
+| Канистра не двигает деньги | нет переводов, нет знания о сплиттере, флоре и казне | `grep -riE 'transfer\|approve\|splitter\|treasury' canister/src/` пусто |
 | Канистра не читает внешние сети | нет outcalls, нет RPC-канистр | `grep -r 'http_request' canister/src/` пусто; внешние вызовы только к management canister и `crown_index` из конфига |
 | Update-поверхность фиксирована | четыре метода | парсер `.did` падает на update вне `{create_collection, released, vote, request_signature}` |
 | Авторизация не по principal | только подпись кошелька; `request_signature` бесправен | `grep -r 'caller' canister/src/` пусто |
@@ -55,7 +55,7 @@
 
 Ровно ключи из game-spec §9: `crown_index`, `threshold_key`, `voting_period`, `approval_threshold`, `quorum_weight`; per-chain — `id`, `factory`, `domain`. Всё.
 
-Нет и не появится: RPC-URL, API-ключ, адрес сплиттера, `feeBps`, казна, `min_gross` (канистра сумм не видит — флор проверяет фабрика), адреса кошельков, `goal`, `duration` — последние два задаёт КМ в каждом сборе.
+Нет и не появится: RPC-URL, API-ключ, адрес сплиттера, казна, `min_gross` (канистра сумм не видит — флор проверяет фабрика), `goal`, `duration` — последние два задаёт КМ в каждом сборе. `fee_bps` и `fee_wallet` — прейскурант игры: параметры рождения каждого её эскроу, часть соли; канистра их знает, но денег не двигает — комиссию снимает сам эскроу при расчёте.
 
 Значения `factory`, `domain` берутся из `crown-factory/deploy/`, `crown_index` — из деплоя ядра. Этот репозиторий их не порождает — только копирует.
 
