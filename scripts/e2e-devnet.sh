@@ -1,21 +1,22 @@
 #!/usr/bin/env bash
-# G4 e2e (docs/build-plan.md): вердикты канистры против реального devnet.
+# G4 e2e (docs/build-plan.md): canister verdicts against the real devnet.
 #
-# На одной локальной реплике: crown-index (читает реальный devnet) и игровая
-# канистра (threshold-ключ локальной реплики). Акты:
-#   1. прямой донат даёт донору репутацию — ей он потом голосует;
-#   2. коллекция K2 (refund): истекает без «выпустил» → вердикт refund;
-#      эскроу E3, деривуемый к ней, получает refund-подпись; подпись refund
-#      не открывает settle (негатив против контракта); claim(1) — деньги
-#      вернулись, Settled нет;
-#   3. эскроу E4 (вне игры, короткий дедлайн): refund() — Settled нет;
-#   4. коллекция K1 (settle): два вкладчика — донор (E1) и contributor2
-#      (E2) — «выпустил» → голос → вердикт settle → две подписи по
-#      требованию → claim(0) на каждом → 2 × Settled → книга начисляет
-#      КАЖДОМУ вкладчику его gross; подпись E1 не клеймит E2 (негатив);
-#   5. итог книги точен по обоим вкладчикам, аномалий ноль.
+# One local replica runs both crown-index (reading the real devnet) and the
+# game canister (the replica's threshold key). Acts:
+#   1. a direct donate gives the donor the reputation they later vote with;
+#   2. collection K2 (refund): expires with no «released» → refund verdict;
+#      escrow E3, derivable to it, gets the refund signature; the refund
+#      signature does not open settle (a negative against the contract);
+#      claim(1) — the money returns, no Settled;
+#   3. escrow E4 (outside the game, short deadline): refund() — no Settled;
+#   4. collection K1 (settle): two contributors — the donor (E1) and
+#      contributor2 (E2) — «released» → vote → settle verdict → two
+#      on-demand signatures → claim(0) on each → 2 × Settled → the book
+#      credits EACH contributor their gross; E1's signature does not claim
+#      E2 (a negative);
+#   5. the book totals are exact for both contributors, zero anomalies.
 #
-# С testnet-профилем (voting_period = 120 с) полный прогон ~10 минут.
+# With the testnet profile (voting_period = 120 s) the full run is ~10 min.
 #
 # Usage: scripts/e2e-devnet.sh
 set -euo pipefail
@@ -23,10 +24,10 @@ cd "$(dirname "$0")/.."
 
 SOL_RPC_URL=${SOL_RPC_URL:-https://api.devnet.solana.com}
 SOL_DONOR_KEYPAIR=${SOL_DONOR_KEYPAIR:-$HOME/.cache/crown-e2e/donor.json}
-# Постоянный ключ КМ (тот же стример, что в e2e условных заданий): выплаты
-# и рента его ATA остаются возвращаемыми между прогонами.
+# The KM's permanent key (the same streamer as the tasks e2e): payouts and
+# its ATA rent stay recoverable between runs.
 SOL_KM_KEYPAIR=${SOL_KM_KEYPAIR:-$HOME/.cache/crown-e2e/streamer.json}
-# Постоянный второй вкладчик; финансируется от донора по необходимости.
+# The permanent second contributor; funded from the donor as needed.
 SOL_CONTRIB2_KEYPAIR=${SOL_CONTRIB2_KEYPAIR:-$HOME/.cache/crown-e2e/contributor2.json}
 CORE=$(cd ../../Crown-Core && pwd)
 
@@ -34,8 +35,8 @@ VOTING_PERIOD=$(grep "^voting_period" config/testnet.toml | cut -d"=" -f2 | tr -
 FEE_BPS=$(grep "^fee_bps" config/testnet.toml | cut -d"=" -f2 | tr -d " ")
 FEE_WALLET=$(grep "^fee_wallet" config/testnet.toml | cut -d'"' -f2)
 MARGIN=259200
-# Суммы ужаты под остаток devnet-кошелька; донат покрывает testnet-кворум
-# 150000 с запасом.
+# Amounts are sized to the devnet wallet; the donate covers the testnet
+# quorum of 150000 with a margin.
 SOL_DONATE=200000
 E1_GROSS=30000
 E2_GROSS=20000
