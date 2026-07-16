@@ -148,10 +148,12 @@ pub fn create_collection(
         auth::derive_collection_id(canister.as_slice(), &km.address, km_nonce).unwrap();
     let message = auth::collection_message(
         CHAIN,
-        canister.as_slice(),
+        &canister.to_text(),
         &collection_id,
-        auth::ACTION_CREATE,
-        &auth::create_payload(GOAL, duration),
+        &auth::Action::Create {
+            goal: GOAL,
+            duration,
+        },
     );
     let arg = CreateArg {
         chain: CHAIN.to_string(),
@@ -159,7 +161,7 @@ pub fn create_collection(
         km_nonce,
         goal: GOAL,
         duration,
-        signature: ByteBuf::from(sign(km, &message)),
+        signature: ByteBuf::from(sign(km, message.as_bytes())),
     };
     let (result,): (Result<ByteBuf, String>,) =
         update(pic, canister, "create_collection", Encode!(&arg).unwrap());
@@ -179,15 +181,14 @@ pub fn released(
 ) -> Result<(), String> {
     let message = auth::collection_message(
         CHAIN,
-        canister.as_slice(),
+        &canister.to_text(),
         collection_id,
-        auth::ACTION_RELEASED,
-        &[],
+        &auth::Action::Released,
     );
     let arg = ReleasedArg {
         chain: CHAIN.to_string(),
         collection_id: ByteBuf::from(collection_id.to_vec()),
-        signature: ByteBuf::from(sign(signer, &message)),
+        signature: ByteBuf::from(sign(signer, message.as_bytes())),
     };
     let (result,): (Result<(), String>,) =
         update(pic, canister, "released", Encode!(&arg).unwrap());

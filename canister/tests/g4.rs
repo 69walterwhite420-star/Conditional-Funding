@@ -49,23 +49,22 @@ fn cast_vote(
     voter: &Wallet,
     choice: ChoiceView,
 ) -> Result<(), String> {
-    let choice_byte = match choice {
-        ChoiceView::Released => auth::CHOICE_RELEASED,
-        ChoiceView::NotReleased => auth::CHOICE_NOT_RELEASED,
+    let signed_choice = match choice {
+        ChoiceView::Released => auth::Choice::Released,
+        ChoiceView::NotReleased => auth::Choice::NotReleased,
     };
     let message = auth::collection_message(
         CHAIN,
-        game.as_slice(),
+        &game.to_text(),
         collection_id,
-        auth::ACTION_VOTE,
-        &[choice_byte],
+        &auth::Action::Vote(signed_choice),
     );
     let arg = VoteArg {
         chain: CHAIN.to_string(),
         collection_id: ByteBuf::from(collection_id.to_vec()),
         voter: ByteBuf::from(voter.address.clone()),
         choice,
-        signature: ByteBuf::from(sign(voter, &message)),
+        signature: ByteBuf::from(sign(voter, message.as_bytes())),
     };
     let (result,): (Result<(), String>,) = update(pic, game, "vote", Encode!(&arg).unwrap());
     result

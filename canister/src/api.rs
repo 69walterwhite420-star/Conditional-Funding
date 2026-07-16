@@ -27,8 +27,15 @@ fn create_error_text(error: logic::CreateError) -> String {
     .to_string()
 }
 
+/// Raw principal bytes — the collection_id hashes these, and that derivation
+/// must not move.
 fn canister_id() -> Vec<u8> {
     ic_cdk::api::canister_self().as_slice().to_vec()
+}
+
+/// The same principal in text form, as the signed message shows it.
+fn canister_text() -> String {
+    ic_cdk::api::canister_self().to_text()
 }
 
 fn profile() -> logic::Profile {
@@ -67,12 +74,14 @@ async fn create_collection(arg: CreateArg) -> Result<ByteBuf, String> {
 
     let message = auth::collection_message(
         &arg.chain,
-        &canister_id(),
+        &canister_text(),
         &collection_id,
-        auth::ACTION_CREATE,
-        &auth::create_payload(arg.goal, arg.duration),
+        &auth::Action::Create {
+            goal: arg.goal,
+            duration: arg.duration,
+        },
     );
-    auth::verify_wallet_signature(&message, &arg.signature, &arg.km)
+    auth::verify_wallet_signature(message.as_bytes(), &arg.signature, &arg.km)
         .map_err(|e| e.text().to_string())?;
 
     // Validate the handles before paying for the key derivation call; the
@@ -127,12 +136,11 @@ fn released(arg: ReleasedArg) -> Result<(), String> {
 
     let message = auth::collection_message(
         &arg.chain,
-        &canister_id(),
+        &canister_text(),
         &arg.collection_id,
-        auth::ACTION_RELEASED,
-        &[],
+        &auth::Action::Released,
     );
-    auth::verify_wallet_signature(&message, &arg.signature, &record.km)
+    auth::verify_wallet_signature(message.as_bytes(), &arg.signature, &record.km)
         .map_err(|e| e.text().to_string())?;
 
     let mut collection = record.to_logic();
@@ -167,18 +175,17 @@ async fn vote(arg: VoteArg) -> Result<(), String> {
     // Authorize before touching state: a bogus signature must never cost a
     // certified write. The message binds neither time nor state, so it is
     // checked first (game-spec §8: signature, dedup, then weight).
-    let choice_byte = match arg.choice {
-        crate::ChoiceView::Released => auth::CHOICE_RELEASED,
-        crate::ChoiceView::NotReleased => auth::CHOICE_NOT_RELEASED,
+    let choice = match arg.choice {
+        crate::ChoiceView::Released => auth::Choice::Released,
+        crate::ChoiceView::NotReleased => auth::Choice::NotReleased,
     };
     let message = auth::collection_message(
         &arg.chain,
-        &canister_id(),
+        &canister_text(),
         &arg.collection_id,
-        auth::ACTION_VOTE,
-        &[choice_byte],
+        &auth::Action::Vote(choice),
     );
-    auth::verify_wallet_signature(&message, &arg.signature, &arg.voter)
+    auth::verify_wallet_signature(message.as_bytes(), &arg.signature, &arg.voter)
         .map_err(|e| e.text().to_string())?;
 
     // Time first, persisted: a late timer never extends the window. Only a

@@ -3,13 +3,13 @@
 //!
 //! Usage:
 //!   participant collection-id <canister-principal> <km_hex> <km_nonce>
-//!   participant collection-message <chain> <canister-principal> <collection_id_hex> <action_u8> <payload_hex>
-//!   participant create-payload <goal> <duration_secs>
-//!   participant sol-sign <keypair.json> <message_hex>
+//!   participant collection-message <chain> <canister-principal> <collection_id_hex> <action> [args]
+//!       action: create <goal> <duration> | released | vote <released|not_released>
+//!   participant sol-sign <keypair.json> <message-file>
 //!   participant sol-address <keypair.json>
 
 use candid::Principal;
-use conditional_funding::auth;
+use conditional_funding::auth::{self, Action, Choice};
 
 fn hex_arg(text: &str) -> Vec<u8> {
     hex::decode(text.strip_prefix("0x").unwrap_or(text)).expect("hex argument")
@@ -47,36 +47,32 @@ fn main() {
             )
         }
         Some("collection-message") => {
-            let [chain, canister, collection_id, action, payload] = &args[2..] else {
-                panic!(
-                    "collection-message <chain> <canister> <collection_id_hex> <action> <payload_hex>"
-                );
-            };
+            let (chain, canister, collection_id) = (&args[2], &args[3], hex_arg(&args[4]));
             let canister = Principal::from_text(canister).expect("principal");
-            hex::encode(auth::collection_message(
-                chain,
-                canister.as_slice(),
-                &hex_arg(collection_id),
-                action.parse().expect("action byte"),
-                &hex_arg(payload),
-            ))
-        }
-        Some("create-payload") => {
-            let [goal, duration] = &args[2..] else {
-                panic!("create-payload <goal> <duration_secs>");
+            let action = match args[5].as_str() {
+                "create" => Action::Create {
+                    goal: args[6].parse().expect("goal"),
+                    duration: args[7].parse().expect("duration"),
+                },
+                "released" => Action::Released,
+                "vote" => Action::Vote(match args[6].as_str() {
+                    "released" => Choice::Released,
+                    "not_released" => Choice::NotReleased,
+                    other => panic!("unknown choice {other}"),
+                }),
+                other => panic!("unknown action {other}"),
             };
-            hex::encode(auth::create_payload(
-                goal.parse().expect("goal"),
-                duration.parse().expect("duration"),
-            ))
+            auth::collection_message(chain, &canister.to_text(), &collection_id, &action)
         }
+        // The message is text with newlines in it, so it travels by file.
         Some("sol-sign") => {
-            let [keypair, message] = &args[2..] else {
-                panic!("sol-sign <keypair.json> <message_hex>");
+            let [keypair, message_file] = &args[2..] else {
+                panic!("sol-sign <keypair.json> <message-file>");
             };
             use ed25519_dalek::Signer;
             let key = solana_key(keypair);
-            hex::encode(key.sign(&hex_arg(message)).to_bytes())
+            let message = std::fs::read(message_file).expect("message file");
+            hex::encode(key.sign(&message).to_bytes())
         }
         Some("sol-address") => {
             let [keypair] = &args[2..] else {
@@ -86,5 +82,7 @@ fn main() {
         }
         _ => panic!("unknown subcommand"),
     };
-    println!("{out}");
+    // No trailing newline: the caller redirects this into the file that gets
+    // signed, and one stray byte is a different message.
+    print!("{out}");
 }

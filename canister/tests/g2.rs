@@ -106,10 +106,12 @@ fn foreign_signatures_are_rejected() {
     let collection_id = auth::derive_collection_id(canister.as_slice(), &km.address, 1).unwrap();
     let message = auth::collection_message(
         CHAIN,
-        canister.as_slice(),
+        &canister.to_text(),
         &collection_id,
-        auth::ACTION_CREATE,
-        &auth::create_payload(GOAL, DURATION),
+        &auth::Action::Create {
+            goal: GOAL,
+            duration: DURATION,
+        },
     );
     let arg = CreateArg {
         chain: CHAIN.to_string(),
@@ -117,7 +119,7 @@ fn foreign_signatures_are_rejected() {
         km_nonce: 1,
         goal: GOAL,
         duration: DURATION,
-        signature: ByteBuf::from(sign(&stranger, &message)),
+        signature: ByteBuf::from(sign(&stranger, message.as_bytes())),
     };
     let (result,): (Result<ByteBuf, String>,) =
         update(&pic, canister, "create_collection", Encode!(&arg).unwrap());
@@ -130,7 +132,7 @@ fn foreign_signatures_are_rejected() {
         km_nonce: 1,
         goal: GOAL * 2,
         duration: DURATION,
-        signature: ByteBuf::from(sign(&km, &message)),
+        signature: ByteBuf::from(sign(&km, message.as_bytes())),
     };
     let (result,): (Result<ByteBuf, String>,) =
         update(&pic, canister, "create_collection", Encode!(&arg).unwrap());
@@ -147,15 +149,14 @@ fn foreign_signatures_are_rejected() {
     // A signature for collection B does not release collection A.
     let message = auth::collection_message(
         CHAIN,
-        canister.as_slice(),
+        &canister.to_text(),
         &b.collection_id,
-        auth::ACTION_RELEASED,
-        &[],
+        &auth::Action::Released,
     );
     let arg = ReleasedArg {
         chain: CHAIN.to_string(),
         collection_id: ByteBuf::from(a.collection_id.clone()),
-        signature: ByteBuf::from(sign(&km, &message)),
+        signature: ByteBuf::from(sign(&km, message.as_bytes())),
     };
     let (result,): (Result<(), String>,) =
         update(&pic, canister, "released", Encode!(&arg).unwrap());
@@ -164,15 +165,17 @@ fn foreign_signatures_are_rejected() {
     // A create signature does not release.
     let message = auth::collection_message(
         CHAIN,
-        canister.as_slice(),
+        &canister.to_text(),
         &a.collection_id,
-        auth::ACTION_CREATE,
-        &auth::create_payload(GOAL, DURATION),
+        &auth::Action::Create {
+            goal: GOAL,
+            duration: DURATION,
+        },
     );
     let arg = ReleasedArg {
         chain: CHAIN.to_string(),
         collection_id: ByteBuf::from(a.collection_id.clone()),
-        signature: ByteBuf::from(sign(&km, &message)),
+        signature: ByteBuf::from(sign(&km, message.as_bytes())),
     };
     let (result,): (Result<(), String>,) =
         update(&pic, canister, "released", Encode!(&arg).unwrap());

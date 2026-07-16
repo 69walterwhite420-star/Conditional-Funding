@@ -3,28 +3,66 @@
 //! verification, and the collection_id derivation that keys collections and
 //! names the resolver derivation path.
 //!
-//! Byte layouts here are a frozen protocol; the unit tests pin them.
+//! **Messages are UTF-8 text, and that is a hard requirement, not taste.**
+//! Wallets refuse to sign bytes they cannot show to a human: Phantom runs
+//! `isValidUTF8` over the payload and rejects everything else with "You
+//! cannot sign solana transactions using sign message". A binary protocol
+//! here means the game is unplayable with the largest Solana wallet — and a
+//! signature nobody can read is a signature nobody should be asked for.
+//!
+//! The text is a frozen protocol; the unit tests pin every line of it. The
+//! collection_id below stays binary on purpose: it is a key derivation input,
+//! never a signed message.
 
 use sha2::{Digest, Sha256};
 
 use crate::ChainSpec;
 
-/// Domain separator of every participant message. Versioned: a canister with
-/// different rules is a different game and gets a different domain.
-pub const DOMAIN: &[u8] = b"crown:conditional-funding:v1";
+/// Domain separator of every participant message, and its first line.
+/// Versioned: a canister with different rules is a different game and gets a
+/// different domain.
+pub const DOMAIN: &str = "crown:conditional-funding:v1";
 
 /// Tag of the collection_id hash (game-spec §2). Unversioned: it is a key
 /// derivation input, not a signature domain.
 pub const COLLECTION_TAG: &[u8] = b"crown:conditional-funding";
 
-/// Action bytes of the message protocol. Values are frozen forever.
-pub const ACTION_CREATE: u8 = 0;
-pub const ACTION_RELEASED: u8 = 1;
-pub const ACTION_VOTE: u8 = 2;
+/// The vote, as the message spells it. Words are frozen forever.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choice {
+    Released,
+    NotReleased,
+}
 
-/// Vote payload bytes (the single payload byte of ACTION_VOTE).
-pub const CHOICE_RELEASED: u8 = 0;
-pub const CHOICE_NOT_RELEASED: u8 = 1;
+impl Choice {
+    pub fn word(self) -> &'static str {
+        match self {
+            Choice::Released => "released",
+            Choice::NotReleased => "not_released",
+        }
+    }
+}
+
+/// What the participant is signing for. Carries the fields that belong to
+/// that action and nothing else — an action and its payload can no longer
+/// disagree, because there is no separate payload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Create { goal: u64, duration: u64 },
+    Released,
+    Vote(Choice),
+}
+
+impl Action {
+    /// The word that names the action in the message. Frozen forever.
+    pub fn word(&self) -> &'static str {
+        match self {
+            Action::Create { .. } => "create",
+            Action::Released => "released",
+            Action::Vote(_) => "vote",
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AuthError {
@@ -56,38 +94,54 @@ pub fn spec_of(chain: &str) -> Result<&'static ChainSpec, AuthError> {
         .ok_or(AuthError::UnknownChain)
 }
 
-/// Length-prefixed part: u32 le length, then the bytes. Variable-length
-/// parts are always framed so no two field splits share an encoding.
-fn lp(out: &mut Vec<u8>, part: &[u8]) {
-    out.extend((part.len() as u32).to_le_bytes());
-    out.extend_from_slice(part);
-}
-
-/// The message a participant signs about one collection:
-/// `DOMAIN ‖ lp(chain) ‖ lp(canister_id) ‖ lp(collection_id) ‖ action ‖ lp(payload)`.
+/// The message a participant signs about one collection. One field per line,
+/// `key: value`, in this exact order:
+///
+/// ```text
+/// crown:conditional-funding:v1
+/// action: vote
+/// chain: solana-devnet
+/// canister: vpyes-67777-77774-qaaeq-cai
+/// collection: 8290545b8688a98c920c2e4c4979b69a0923c956d205c901a9dd57d94a91cadd
+/// choice: released
+/// ```
+///
+/// `create` adds `goal:` and `duration:`; `released` adds nothing.
+///
+/// The encoding is injective — two different messages cannot render to the
+/// same text — because the keys are fixed and ordered, the action decides
+/// which keys follow, and no value can contain a newline: the collection id
+/// is hex, numbers are decimal, words are a closed vocabulary, and
+/// `validate_config` refuses a chain id with anything else in it.
 pub fn collection_message(
     chain: &str,
-    canister_id: &[u8],
+    canister_id: &str,
     collection_id: &[u8],
-    action: u8,
-    payload: &[u8],
-) -> Vec<u8> {
-    let mut out = Vec::new();
-    out.extend_from_slice(DOMAIN);
-    lp(&mut out, chain.as_bytes());
-    lp(&mut out, canister_id);
-    lp(&mut out, collection_id);
-    out.push(action);
-    lp(&mut out, payload);
+    action: &Action,
+) -> String {
+    let mut out = String::new();
+    out.push_str(DOMAIN);
+    out.push('\n');
+    out.push_str(&format!("action: {}\n", action.word()));
+    out.push_str(&format!("chain: {chain}\n"));
+    out.push_str(&format!("canister: {canister_id}\n"));
+    // The collection id is an opaque hash, not an address: hex is its form.
+    out.push_str(&format!("collection: {}\n", hex(collection_id)));
+    match action {
+        Action::Create { goal, duration } => {
+            out.push_str(&format!("goal: {goal}\n"));
+            out.push_str(&format!("duration: {duration}\n"));
+        }
+        Action::Vote(choice) => out.push_str(&format!("choice: {}\n", choice.word())),
+        Action::Released => {}
+    }
     out
 }
 
-/// Creation payload: the two KM handles not already inside the collection_id.
-pub fn create_payload(goal: u64, duration: u64) -> Vec<u8> {
-    let mut out = Vec::new();
-    out.extend(goal.to_le_bytes());
-    out.extend(duration.to_le_bytes());
-    out
+/// Lowercase hex. `hex` is a dev-dependency only, and one line of code is
+/// cheaper than making it a runtime one.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// collection_id = sha256(TAG ‖ len(canister_id) u8 ‖ canister_id ‖ km ‖
@@ -202,6 +256,18 @@ pub fn validate_config() -> Result<(), AuthError> {
         if spec.domain.is_empty() {
             return Err(AuthError::MalformedConfig);
         }
+        // The chain id goes into the signed text as a value. A newline (or a
+        // control character) in it would let one chain id render a message
+        // another chain id could also render — the encoding must stay
+        // injective, so refuse such a config to exist at all.
+        if spec.id.is_empty()
+            || !spec
+                .id
+                .chars()
+                .all(|c| c.is_ascii_graphic() && c != ':' && c != '\n')
+        {
+            return Err(AuthError::MalformedConfig);
+        }
         // Chains must be pairwise distinct in id, domain and factory. The
         // collection_id and the escrow salt are chain-independent, so the
         // cluster is separated only by DOMAIN (factory-spec §2.2): two chain
@@ -245,51 +311,166 @@ mod tests {
 
     // ---- frozen message layouts -----------------------------------------
 
+    const CANISTER: &str = "vpyes-67777-77774-qaaeq-cai";
+    const COLLECTION: [u8; 32] = [0xCC; 32];
+    const COLLECTION_HEX: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+
     #[test]
-    fn collection_message_layout_is_pinned() {
-        let message = collection_message(
-            "solana-devnet",
-            &[0xAA, 0xBB],
-            &[0xCC],
-            ACTION_RELEASED,
-            &[],
+    fn released_message_is_pinned() {
+        assert_eq!(
+            collection_message("solana-devnet", CANISTER, &COLLECTION, &Action::Released),
+            format!(
+                "crown:conditional-funding:v1\n\
+                 action: released\n\
+                 chain: solana-devnet\n\
+                 canister: {CANISTER}\n\
+                 collection: {COLLECTION_HEX}\n"
+            )
         );
-        let mut expected = Vec::new();
-        expected.extend_from_slice(b"crown:conditional-funding:v1");
-        expected.extend(13u32.to_le_bytes());
-        expected.extend_from_slice(b"solana-devnet");
-        expected.extend(2u32.to_le_bytes());
-        expected.extend_from_slice(&[0xAA, 0xBB]);
-        expected.extend(1u32.to_le_bytes());
-        expected.extend_from_slice(&[0xCC]);
-        expected.push(1);
-        expected.extend(0u32.to_le_bytes());
-        assert_eq!(message, expected);
     }
 
     #[test]
-    fn action_and_choice_bytes_are_pinned() {
-        assert_eq!((ACTION_CREATE, ACTION_RELEASED, ACTION_VOTE), (0, 1, 2));
-        assert_eq!((CHOICE_RELEASED, CHOICE_NOT_RELEASED), (0, 1));
+    fn create_message_is_pinned() {
+        assert_eq!(
+            collection_message(
+                "solana-devnet",
+                CANISTER,
+                &COLLECTION,
+                &Action::Create {
+                    goal: 20_000_000_000,
+                    duration: 86_400,
+                },
+            ),
+            format!(
+                "crown:conditional-funding:v1\n\
+                 action: create\n\
+                 chain: solana-devnet\n\
+                 canister: {CANISTER}\n\
+                 collection: {COLLECTION_HEX}\n\
+                 goal: 20000000000\n\
+                 duration: 86400\n"
+            )
+        );
     }
 
     #[test]
-    fn create_payload_layout_is_pinned() {
-        let payload = create_payload(20_000_000_000, 86_400);
-        let mut expected = Vec::new();
-        expected.extend(20_000_000_000u64.to_le_bytes());
-        expected.extend(86_400u64.to_le_bytes());
-        assert_eq!(payload, expected);
+    fn vote_message_is_pinned() {
+        for (choice, word) in [
+            (Choice::Released, "released"),
+            (Choice::NotReleased, "not_released"),
+        ] {
+            assert_eq!(
+                collection_message(
+                    "solana-devnet",
+                    CANISTER,
+                    &COLLECTION,
+                    &Action::Vote(choice)
+                ),
+                format!(
+                    "crown:conditional-funding:v1\n\
+                     action: vote\n\
+                     chain: solana-devnet\n\
+                     canister: {CANISTER}\n\
+                     collection: {COLLECTION_HEX}\n\
+                     choice: {word}\n"
+                )
+            );
+        }
     }
 
-    // ---- collection_id derivation -----------------------------------------
+    /// The whole point: a wallet must be able to show this to a human.
+    /// Phantom rejects anything that is not valid UTF-8.
+    #[test]
+    fn every_message_is_printable_ascii() {
+        let messages = [
+            collection_message("solana-devnet", CANISTER, &COLLECTION, &Action::Released),
+            collection_message(
+                "solana-devnet",
+                CANISTER,
+                &COLLECTION,
+                &Action::Vote(Choice::NotReleased),
+            ),
+            collection_message(
+                "solana-devnet",
+                CANISTER,
+                &[0xFF; 32],
+                &Action::Create {
+                    goal: u64::MAX,
+                    duration: u64::MAX,
+                },
+            ),
+        ];
+        for message in messages {
+            assert!(
+                message
+                    .chars()
+                    .all(|c| c == '\n' || c.is_ascii_graphic() || c == ' '),
+                "not printable: {message:?}"
+            );
+        }
+    }
 
-    // Frozen cross-tool vector, computed independently with python3 hashlib:
-    // sha256(b"crown:conditional-funding" + bytes([10]) + bytes([0x01]*10)
-    //        + bytes([0x22]*32) + (7).to_bytes(8, "little")).
+    /// Cross-tool vector of the collection_id, computed independently with
+    /// python hashlib. The id stays binary: it is a key derivation input, not
+    /// a message anyone signs.
     const COLLECTION_ID_VECTOR: &str =
         "8290545b8688a98c920c2e4c4979b69a0923c956d205c901a9dd57d94a91cadd";
 
+    /// Injectivity: no two distinct messages may render the same text.
+    #[test]
+    fn distinct_messages_render_distinctly() {
+        let messages = [
+            collection_message("solana-devnet", CANISTER, &COLLECTION, &Action::Released),
+            collection_message(
+                "solana-devnet",
+                CANISTER,
+                &COLLECTION,
+                &Action::Vote(Choice::Released),
+            ),
+            collection_message(
+                "solana-devnet",
+                CANISTER,
+                &COLLECTION,
+                &Action::Vote(Choice::NotReleased),
+            ),
+            collection_message("solana-devnet", CANISTER, &[0xCD; 32], &Action::Released),
+            collection_message("solana-mainnet", CANISTER, &COLLECTION, &Action::Released),
+            collection_message("solana-devnet", "aaaaa-aa", &COLLECTION, &Action::Released),
+            collection_message(
+                "solana-devnet",
+                CANISTER,
+                &COLLECTION,
+                &Action::Create {
+                    goal: 1,
+                    duration: 2,
+                },
+            ),
+            collection_message(
+                "solana-devnet",
+                CANISTER,
+                &COLLECTION,
+                &Action::Create {
+                    goal: 2,
+                    duration: 2,
+                },
+            ),
+            collection_message(
+                "solana-devnet",
+                CANISTER,
+                &COLLECTION,
+                &Action::Create {
+                    goal: 1,
+                    duration: 3,
+                },
+            ),
+        ];
+        let count = messages.len();
+        let seen: std::collections::BTreeSet<String> = messages.into_iter().collect();
+        assert_eq!(seen.len(), count, "две разные декларации дали один текст");
+    }
+
+    /// The id derivation is the resolver's derivation path: if these bytes
+    /// move, every collection's resolver moves with them.
     #[test]
     fn collection_id_matches_reference_vector() {
         let id = derive_collection_id(&[0x01; 10], &[0x22; 32], 7).unwrap();
@@ -333,9 +514,9 @@ mod tests {
         use ed25519_dalek::Signer;
         let key = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
         let address = key.verifying_key().to_bytes().to_vec();
-        let message = collection_message("solana-devnet", &[1], &[2; 32], ACTION_RELEASED, &[]);
-        let sig = key.sign(&message).to_bytes().to_vec();
-        verify_wallet_signature(&message, &sig, &address).unwrap();
+        let message = collection_message("solana-devnet", CANISTER, &[2; 32], &Action::Released);
+        let sig = key.sign(message.as_bytes()).to_bytes().to_vec();
+        verify_wallet_signature(message.as_bytes(), &sig, &address).unwrap();
 
         // Foreign signer.
         let other = ed25519_dalek::SigningKey::from_bytes(&[10; 32])
@@ -343,31 +524,30 @@ mod tests {
             .to_bytes()
             .to_vec();
         assert_eq!(
-            verify_wallet_signature(&message, &sig, &other),
+            verify_wallet_signature(message.as_bytes(), &sig, &other),
             Err(AuthError::BadSignature)
         );
         // Foreign collection: same signer, different id.
-        let foreign = collection_message("solana-devnet", &[1], &[3; 32], ACTION_RELEASED, &[]);
+        let foreign = collection_message("solana-devnet", CANISTER, &[3; 32], &Action::Released);
         assert_eq!(
-            verify_wallet_signature(&foreign, &sig, &address),
+            verify_wallet_signature(foreign.as_bytes(), &sig, &address),
             Err(AuthError::BadSignature)
         );
         // Foreign canister: same collection, different canister_id.
-        let foreign = collection_message("solana-devnet", &[2], &[2; 32], ACTION_RELEASED, &[]);
+        let foreign = collection_message("solana-devnet", "aaaaa-aa", &[2; 32], &Action::Released);
         assert_eq!(
-            verify_wallet_signature(&foreign, &sig, &address),
+            verify_wallet_signature(foreign.as_bytes(), &sig, &address),
             Err(AuthError::BadSignature)
         );
         // Foreign action: a released signature does not vote.
         let foreign = collection_message(
             "solana-devnet",
-            &[1],
+            CANISTER,
             &[2; 32],
-            ACTION_VOTE,
-            &[CHOICE_RELEASED],
+            &Action::Vote(Choice::Released),
         );
         assert_eq!(
-            verify_wallet_signature(&foreign, &sig, &address),
+            verify_wallet_signature(foreign.as_bytes(), &sig, &address),
             Err(AuthError::BadSignature)
         );
     }

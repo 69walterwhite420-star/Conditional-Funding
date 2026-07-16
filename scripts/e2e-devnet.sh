@@ -119,9 +119,11 @@ request_sig_json() { # collection_id_hex donor_hex gross deadline nonce
 create_collection() { # km_nonce goal duration -> collection_id hex на stdout
     local nonce=$1 goal=$2 duration=$3 cid payload message sig
     cid=$(participant collection-id "$GAME_ID" "$KM_HEX" "$nonce")
-    payload=$(participant create-payload "$goal" "$duration")
-    message=$(participant collection-message solana-devnet "$GAME_ID" "$cid" 0 "$payload")
-    sig=$(participant sol-sign "$SOL_KM_KEYPAIR" "$message")
+    # The protocol message is UTF-8 text with newlines (auth.rs), so it travels
+    # by file: a shell argument would mangle it.
+    msg=$(mktemp); trap 'rm -f "$msg"' RETURN
+    participant collection-message solana-devnet "$GAME_ID" "$cid" create "$goal" "$duration" > "$msg"
+    sig=$(participant sol-sign "$SOL_KM_KEYPAIR" "$msg")
     game_call create_collection "(record {
         chain = \"solana-devnet\";
         km = blob \"$(blob_hex "$KM_HEX")\";
@@ -133,16 +135,18 @@ create_collection() { # km_nonce goal duration -> collection_id hex на stdout
 }
 released() { # collection_id_hex
     local message sig
-    message=$(participant collection-message solana-devnet "$GAME_ID" "$1" 1 "")
-    sig=$(participant sol-sign "$SOL_KM_KEYPAIR" "$message")
+    msg=$(mktemp); trap 'rm -f "$msg"' RETURN
+    participant collection-message solana-devnet "$GAME_ID" "$1" released > "$msg"
+    sig=$(participant sol-sign "$SOL_KM_KEYPAIR" "$msg")
     game_call released "(record { chain = \"solana-devnet\";
         collection_id = blob \"$(blob_hex "$1")\";
         signature = blob \"$(blob_hex "$sig")\" })" | tee /dev/stderr | grep -q Ok
 }
 vote_released() { # collection_id_hex voter_keypair voter_hex
     local message sig
-    message=$(participant collection-message solana-devnet "$GAME_ID" "$1" 2 "00")
-    sig=$(participant sol-sign "$2" "$message")
+    msg=$(mktemp); trap 'rm -f "$msg"' RETURN
+    participant collection-message solana-devnet "$GAME_ID" "$1" vote released > "$msg"
+    sig=$(participant sol-sign "$2" "$msg")
     game_call vote "(record { chain = \"solana-devnet\";
         collection_id = blob \"$(blob_hex "$1")\";
         voter = blob \"$(blob_hex "$3")\";
