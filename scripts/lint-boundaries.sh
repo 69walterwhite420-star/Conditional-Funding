@@ -34,7 +34,7 @@ if grep -rn 'http_request' canister/src/; then
 fi
 
 # 5. the update surface is frozen: every non-query .did method is allowlisted.
-allow='create_collection|released|vote|request_signature'
+allow='create_collection|released|vote|request_signature|operator_refund'
 if grep '\->' canister/conditional-funding.did | grep -v 'service :' | grep -v 'query' \
     | grep -vE "^[[:space:]]*($allow)[[:space:]]*:"; then
     echo "FAIL: update method outside the allowlist in conditional-funding.did" >&2

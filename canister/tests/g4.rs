@@ -275,3 +275,56 @@ fn no_verdict_no_signature_and_refund_signs_refund() {
         &verdict.signature
     ));
 }
+
+#[test]
+#[ignore = "needs pocket-ic; run scripts/test-canister.sh"]
+fn operator_refund_signature_verifies() {
+    // The operator's forced verdict travels the ordinary signature path:
+    // request_signature hands out outcome 1 for any member escrow, and the
+    // signature verifies against the collection's resolver.
+    let (pic, game) = setup();
+    let km = wallet(1);
+    let donor = wallet(2);
+    let created = create_collection(&pic, game, &km, 1, DURATION).unwrap();
+    let deadline = escrow_deadline(&pic);
+
+    // No verdict yet — no signature.
+    let error = request_signature(
+        &pic,
+        game,
+        &created.collection_id,
+        &donor.address,
+        GROSS,
+        deadline,
+        NONCE,
+    )
+    .unwrap_err();
+    assert_eq!(error, "collection not decided");
+
+    operator_refund(&pic, game, &created.collection_id, &operator()).unwrap();
+    let verdict = request_signature(
+        &pic,
+        game,
+        &created.collection_id,
+        &donor.address,
+        GROSS,
+        deadline,
+        NONCE,
+    )
+    .unwrap();
+    assert_eq!(verdict.outcome, OutcomeView::Refund);
+
+    let record = collection_state(&fetch_collection(&pic, game, &created.collection_id));
+    let spec = auth::spec_of(CHAIN).unwrap();
+    let program: Vec<u8> = bs58::decode(spec.factory).into_vec().unwrap();
+    let message = sign::verdict_message(spec.domain, &program, &verdict.escrow, 1);
+    assert!(verify(&record.resolver, &message, &verdict.signature));
+
+    // Not the settle outcome: the operator's door opens one way only.
+    let settle_message = sign::verdict_message(spec.domain, &program, &verdict.escrow, 0);
+    assert!(!verify(
+        &record.resolver,
+        &settle_message,
+        &verdict.signature
+    ));
+}

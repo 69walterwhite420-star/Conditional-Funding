@@ -1,6 +1,6 @@
 // Update surface is frozen by docs/standards.md: only
-// {create_collection, released, vote, request_signature} may ever appear
-// as non-query methods; the CI lint fails on anything else.
+// {create_collection, released, vote, request_signature, operator_refund}
+// may ever appear as non-query methods; the CI lint fails on anything else.
 
 type Outcome = variant { settle; refund };
 type State = variant {
@@ -24,6 +24,9 @@ type Collection = record {
   quorum_weight : nat;
   state : State;
   votes : vec Vote;
+  // Present exactly when the refund verdict was forced by the platform
+  // operator; attribution, certified forever.
+  operator_refunded_at : opt nat64;
 };
 type CertifiedCollection = record {
   data : blob;
@@ -39,6 +42,11 @@ type CreateArg = record {
   signature : blob;
 };
 type ReleasedArg = record {
+  chain : text;
+  collection_id : blob;
+  signature : blob;
+};
+type OperatorRefundArg = record {
   chain : text;
   collection_id : blob;
   signature : blob;
@@ -67,13 +75,17 @@ type CreateResult = variant { Ok : blob; Err : text };
 type ActionResult = variant { Ok; Err : text };
 type SignatureResult = variant { Ok : SignedVerdict; Err : text };
 // Local-testing overrides; a mainnet-profile build traps on them.
-type Overrides = record { crown_index : opt principal };
+type Overrides = record {
+  crown_index : opt principal;
+  operator_wallet : opt blob;
+};
 
 service : (opt Overrides) -> {
   create_collection : (CreateArg) -> (CreateResult);
   released : (ReleasedArg) -> (ActionResult);
   vote : (VoteArg) -> (ActionResult);
   request_signature : (RequestSignatureArg) -> (SignatureResult);
+  operator_refund : (OperatorRefundArg) -> (ActionResult);
   get_collection : (text, blob) -> (opt CertifiedCollection) query;
   get_resolver : (text, blob) -> (opt blob) query;
   list_collections : (text, blob) -> (vec blob) query;

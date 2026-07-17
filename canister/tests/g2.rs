@@ -335,3 +335,60 @@ fn many_simultaneous_deadlines_all_finalize() {
         );
     }
 }
+
+#[test]
+#[ignore = "needs pocket-ic; run scripts/test-canister.sh"]
+fn operator_refund_refunds_and_attributes() {
+    let (pic, canister) = setup();
+    let km = wallet(1);
+
+    // FUNDING → operator refund: verdict Refund, attributed, certified.
+    let created = create_collection(&pic, canister, &km, 1, DURATION).unwrap();
+    operator_refund(&pic, canister, &created.collection_id, &operator()).unwrap();
+    let collection = fetch_collection(&pic, canister, &created.collection_id);
+    let record = collection_state(&collection);
+    assert_eq!(
+        record.state,
+        conditional_funding::StateView::Decided {
+            outcome: conditional_funding::OutcomeView::Refund
+        }
+    );
+    // Attributed forever: this refund names the operator, not the clock.
+    assert!(record.operator_refunded_at.is_some());
+    verify_certified_collection(&pic, canister, &collection);
+
+    // Replay is a no-op on the dead collection; the attribution stays.
+    let error = operator_refund(&pic, canister, &created.collection_id, &operator()).unwrap_err();
+    assert_eq!(error, "invalid transition");
+
+    // VOTING is open to the operator too.
+    let voting = create_collection(&pic, canister, &km, 2, DURATION).unwrap();
+    released(&pic, canister, &voting.collection_id, &km).unwrap();
+    operator_refund(&pic, canister, &voting.collection_id, &operator()).unwrap();
+    let record = collection_state(&fetch_collection(&pic, canister, &voting.collection_id));
+    assert_eq!(
+        record.state,
+        conditional_funding::StateView::Decided {
+            outcome: conditional_funding::OutcomeView::Refund
+        }
+    );
+    assert!(record.operator_refunded_at.is_some());
+}
+
+#[test]
+#[ignore = "needs pocket-ic; run scripts/test-canister.sh"]
+fn operator_refund_rejects_foreign_wallets() {
+    let (pic, canister) = setup();
+    let km = wallet(1);
+
+    let created = create_collection(&pic, canister, &km, 1, DURATION).unwrap();
+    // Neither the KM nor a stranger holds the operator's pen.
+    for signer in [&km, &wallet(9)] {
+        let error = operator_refund(&pic, canister, &created.collection_id, signer).unwrap_err();
+        assert_eq!(error, "bad signature");
+    }
+    // The rejected calls left the machine untouched.
+    let record = collection_state(&fetch_collection(&pic, canister, &created.collection_id));
+    assert_eq!(record.state, conditional_funding::StateView::Funding);
+    assert!(record.operator_refunded_at.is_none());
+}

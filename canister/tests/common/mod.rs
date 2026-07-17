@@ -5,7 +5,7 @@
 #![allow(dead_code)] // each test binary uses its own subset
 
 use candid::{Decode, Encode, Principal};
-use conditional_funding::api::{CertifiedCollection, CreateArg, ReleasedArg};
+use conditional_funding::api::{CertifiedCollection, CreateArg, OperatorRefundArg, ReleasedArg};
 use conditional_funding::{CollectionRecord, auth, collection_key};
 use ic_certification::{Certificate, HashTree, LookupResult};
 use pocket_ic::{PocketIc, PocketIcBuilder};
@@ -43,10 +43,20 @@ fn new_instance() -> (PocketIc, Principal) {
     (pic, canister)
 }
 
+/// The operator wallet every test instance is installed with, via the init
+/// override — the baked testnet key's secret lives outside the repo.
+pub fn operator() -> Wallet {
+    wallet(0xE0)
+}
+
 /// A game canister with no book behind it.
 pub fn setup() -> (PocketIc, Principal) {
     let (pic, canister) = new_instance();
-    pic.install_canister(canister, game_wasm(), Encode!().unwrap(), None);
+    let overrides = conditional_funding::Overrides {
+        crown_index: None,
+        operator_wallet: Some(ByteBuf::from(operator().address)),
+    };
+    pic.install_canister(canister, game_wasm(), Encode!(&Some(overrides)).unwrap(), None);
     (pic, canister)
 }
 
@@ -65,6 +75,7 @@ pub fn setup_with_index() -> (PocketIc, Principal, Principal) {
 
     let overrides = conditional_funding::Overrides {
         crown_index: Some(index),
+        operator_wallet: Some(ByteBuf::from(operator().address)),
     };
     pic.install_canister(game, game_wasm(), Encode!(&Some(overrides)).unwrap(), None);
     (pic, game, index)
@@ -192,6 +203,28 @@ pub fn released(
     };
     let (result,): (Result<(), String>,) =
         update(pic, canister, "released", Encode!(&arg).unwrap());
+    result
+}
+
+pub fn operator_refund(
+    pic: &PocketIc,
+    canister: Principal,
+    collection_id: &[u8],
+    signer: &Wallet,
+) -> Result<(), String> {
+    let message = auth::collection_message(
+        CHAIN,
+        &canister.to_text(),
+        collection_id,
+        &auth::Action::OperatorRefund,
+    );
+    let arg = OperatorRefundArg {
+        chain: CHAIN.to_string(),
+        collection_id: ByteBuf::from(collection_id.to_vec()),
+        signature: ByteBuf::from(sign(signer, message.as_bytes())),
+    };
+    let (result,): (Result<(), String>,) =
+        update(pic, canister, "operator_refund", Encode!(&arg).unwrap());
     result
 }
 

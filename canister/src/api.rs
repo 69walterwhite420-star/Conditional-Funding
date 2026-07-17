@@ -112,6 +112,7 @@ async fn create_collection(arg: CreateArg) -> Result<ByteBuf, String> {
         quorum_weight: collection.quorum_weight,
         state: crate::state_to_view(&collection.state),
         votes: Vec::new(),
+        operator_refunded_at: None,
     };
     record.absorb(&collection);
     crate::save_collection(&record);
@@ -150,6 +151,45 @@ fn released(arg: ReleasedArg) -> Result<(), String> {
         crate::now_seconds(),
     );
     record.absorb(&collection);
+    crate::save_collection(&record);
+    result.map_err(step_error_text)
+}
+
+#[derive(CandidType, Deserialize)]
+pub struct OperatorRefundArg {
+    pub chain: String,
+    pub collection_id: ByteBuf,
+    pub signature: ByteBuf,
+}
+
+/// The platform operator's censorship move (game-spec §11): forces the
+/// refund verdict on any collection the clock has not decided yet. The only
+/// power is returning the contributors' own money — settle has no such
+/// door. Attributed forever in the certified record; the text takedown is
+/// the server's own half of the same button.
+#[ic_cdk::update]
+fn operator_refund(arg: OperatorRefundArg) -> Result<(), String> {
+    let key = crate::collection_key(&arg.chain, &arg.collection_id);
+    let mut record =
+        crate::load_collection(&key).ok_or_else(|| "unknown collection".to_string())?;
+
+    let operator = crate::operator_wallet().ok_or("no operator wallet configured")?;
+    let message = auth::collection_message(
+        &arg.chain,
+        &canister_text(),
+        &arg.collection_id,
+        &auth::Action::OperatorRefund,
+    );
+    auth::verify_wallet_signature(message.as_bytes(), &arg.signature, &operator)
+        .map_err(|e| e.text().to_string())?;
+
+    let now = crate::now_seconds();
+    let mut collection = record.to_logic();
+    let result = logic::step(&mut collection, logic::Action::OperatorRefund, now);
+    record.absorb(&collection);
+    if result.is_ok() {
+        record.operator_refunded_at = Some(now);
+    }
     crate::save_collection(&record);
     result.map_err(step_error_text)
 }

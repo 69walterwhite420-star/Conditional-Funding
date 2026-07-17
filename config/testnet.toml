@@ -21,6 +21,9 @@ approval_threshold = 5000
 # MIN_VOTE_WEIGHT (100000) намеренно: голос минимального веса кворум не
 # проходит — недобор кворума тестируем и в PocketIC, и на devnet.
 quorum_weight = 150000
+# Кошелёк оператора платформы (game-spec §11): единственная его власть —
+# принудить возврат вкладчикам. На devnet — ключ из ~/.cache/crown-e2e/operator.json.
+operator_wallet = "9KggtYo5QpWgZLCfQCJx3uuEMRrHmjhRnZRGq15AjCKt"
 
 [[chain]]
 id      = "solana-devnet"

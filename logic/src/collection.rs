@@ -15,7 +15,7 @@ use crate::vote::{MIN_VOTE_WEIGHT, Vote};
 
 /// Version of the game rules. Bumped only by a conscious change to the
 /// machine or the verdict rule; the canister reports it via query.
-pub const LOGIC_VERSION: u32 = 1;
+pub const LOGIC_VERSION: u32 = 2;
 
 /// All times are unix seconds; time is always an argument, never a syscall.
 /// The KM's window to press "released" runs from creation.
@@ -58,6 +58,11 @@ pub enum Action {
     Released,
     /// A reputation holder votes.
     Vote(Vote),
+    /// The platform operator forces the refund verdict — the censorship
+    /// move. Its only power is returning the contributors' own money:
+    /// allowed from any state the clock has not yet decided, never out of
+    /// Decided.
+    OperatorRefund,
     /// Pure time: due transitions only.
     Tick,
 }
@@ -103,6 +108,11 @@ pub fn step(collection: &mut Collection, action: Action, now: u64) -> Result<(),
     advance(collection, now)?;
     let next = match (collection.state.clone(), action) {
         (State::Funding, Action::Released) => Some(State::Voting { started_at: now }),
+        (State::Funding, Action::OperatorRefund) | (State::Voting { .. }, Action::OperatorRefund) => {
+            Some(State::Decided {
+                outcome: Outcome::Refund,
+            })
+        }
         (State::Voting { .. }, Action::Vote(vote)) => {
             if vote.weight < MIN_VOTE_WEIGHT {
                 return Err(StepError::WeightBelowThreshold);
@@ -120,7 +130,8 @@ pub fn step(collection: &mut Collection, action: Action, now: u64) -> Result<(),
         (State::Funding, Action::Vote(_))
         | (State::Voting { .. }, Action::Released)
         | (State::Decided { .. }, Action::Released)
-        | (State::Decided { .. }, Action::Vote(_)) => {
+        | (State::Decided { .. }, Action::Vote(_))
+        | (State::Decided { .. }, Action::OperatorRefund) => {
             return Err(StepError::InvalidTransition);
         }
     };
@@ -213,6 +224,7 @@ mod tests {
                 prop_oneof![
                     Just(ActionKind::Released),
                     Just(ActionKind::Vote),
+                    Just(ActionKind::OperatorRefund),
                     Just(ActionKind::Tick),
                 ],
                 any::<u8>(),
@@ -236,6 +248,7 @@ mod tests {
                             };
                             Action::Vote(vote(voter, choice, weight))
                         }
+                        ActionKind::OperatorRefund => Action::OperatorRefund,
                         ActionKind::Tick => Action::Tick,
                     };
                     (action, T0 + offset)
@@ -248,6 +261,7 @@ mod tests {
     enum ActionKind {
         Released,
         Vote,
+        OperatorRefund,
         Tick,
     }
 
@@ -292,6 +306,62 @@ mod tests {
     }
 
     // --- the drawn diagram ---------------------------------------------
+
+    #[test]
+    fn operator_refund_refunds_every_live_state() {
+        // FUNDING and VOTING both collapse to Refund; recorded votes stay
+        // published.
+        let mut c = collection();
+        step(&mut c, Action::OperatorRefund, T0 + 1).unwrap();
+        assert_eq!(
+            c.state,
+            State::Decided {
+                outcome: Outcome::Refund
+            }
+        );
+
+        let mut c = collection();
+        step(&mut c, Action::Released, T0 + 1).unwrap();
+        step(
+            &mut c,
+            Action::Vote(vote(0, Choice::Released, MIN_VOTE_WEIGHT)),
+            T0 + 2,
+        )
+        .unwrap();
+        step(&mut c, Action::OperatorRefund, T0 + 3).unwrap();
+        assert_eq!(
+            c.state,
+            State::Decided {
+                outcome: Outcome::Refund
+            }
+        );
+        assert_eq!(c.votes.len(), 1);
+    }
+
+    #[test]
+    fn operator_refund_never_beats_the_clock() {
+        // A voting window that already ended tallies first; the operator
+        // cannot flip the tallied settle.
+        let mut c = collection();
+        step(&mut c, Action::Released, T0 + 1).unwrap();
+        step(
+            &mut c,
+            Action::Vote(vote(0, Choice::Released, 200_000)),
+            T0 + 2,
+        )
+        .unwrap();
+        let end = T0 + 1 + VOTING_PERIOD;
+        assert_eq!(
+            step(&mut c, Action::OperatorRefund, end),
+            Err(StepError::InvalidTransition)
+        );
+        assert_eq!(
+            c.state,
+            State::Decided {
+                outcome: Outcome::Settle
+            }
+        );
+    }
 
     #[test]
     fn released_opens_voting() {
@@ -442,7 +512,9 @@ mod tests {
                 // are fine here: the machine itself matches exhaustively).
                 let drawn = match (&before.state, &action) {
                     (State::Funding, Action::Released) => now < T0 + DURATION,
-                    (State::Voting { .. }, Action::Vote(_)) => true,
+                    (State::Funding, Action::OperatorRefund) => now < T0 + DURATION,
+                    (State::Voting { .. }, Action::Vote(_))
+                    | (State::Voting { .. }, Action::OperatorRefund) => true,
                     (_, Action::Tick) => true,
                     _ => false,
                 };
@@ -531,6 +603,6 @@ mod tests {
 
     #[test]
     fn logic_version_is_pinned() {
-        assert_eq!(LOGIC_VERSION, 1);
+        assert_eq!(LOGIC_VERSION, 2);
     }
 }

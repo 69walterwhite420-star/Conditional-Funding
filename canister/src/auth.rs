@@ -51,6 +51,7 @@ pub enum Action {
     Create { goal: u64, duration: u64 },
     Released,
     Vote(Choice),
+    OperatorRefund,
 }
 
 impl Action {
@@ -60,6 +61,7 @@ impl Action {
             Action::Create { .. } => "create",
             Action::Released => "released",
             Action::Vote(_) => "vote",
+            Action::OperatorRefund => "operator-refund",
         }
     }
 }
@@ -106,7 +108,8 @@ pub fn spec_of(chain: &str) -> Result<&'static ChainSpec, AuthError> {
 /// choice: released
 /// ```
 ///
-/// `create` adds `goal:` and `duration:`; `released` adds nothing.
+/// `create` adds `goal:` and `duration:`; `released` and `operator-refund`
+/// add nothing.
 ///
 /// The encoding is injective — two different messages cannot render to the
 /// same text — because the keys are fixed and ordered, the action decides
@@ -133,7 +136,7 @@ pub fn collection_message(
             out.push_str(&format!("duration: {duration}\n"));
         }
         Action::Vote(choice) => out.push_str(&format!("choice: {}\n", choice.word())),
-        Action::Released => {}
+        Action::Released | Action::OperatorRefund => {}
     }
     out
 }
@@ -239,6 +242,15 @@ pub fn verify_wallet_signature(
 /// profile must satisfy the logic bounds. A canister with a malformed config
 /// must not exist.
 pub fn validate_config() -> Result<(), AuthError> {
+    // The operator wallet is empty until a real deploy pins it (like the
+    // book principal); non-empty it must be a valid address.
+    if !crate::OPERATOR_WALLET.is_empty() {
+        bs58::decode(crate::OPERATOR_WALLET)
+            .into_vec()
+            .ok()
+            .filter(|b| b.len() == 32)
+            .ok_or(AuthError::MalformedConfig)?;
+    }
     for (i, spec) in crate::CHAINS.iter().enumerate() {
         bs58::decode(spec.factory)
             .into_vec()
@@ -330,6 +342,25 @@ mod tests {
     }
 
     #[test]
+    fn operator_refund_message_is_pinned() {
+        assert_eq!(
+            collection_message(
+                "solana-devnet",
+                CANISTER,
+                &COLLECTION,
+                &Action::OperatorRefund
+            ),
+            format!(
+                "crown:conditional-funding:v1\n\
+                 action: operator-refund\n\
+                 chain: solana-devnet\n\
+                 canister: {CANISTER}\n\
+                 collection: {COLLECTION_HEX}\n"
+            )
+        );
+    }
+
+    #[test]
     fn create_message_is_pinned() {
         assert_eq!(
             collection_message(
@@ -388,6 +419,12 @@ mod tests {
                 "solana-devnet",
                 CANISTER,
                 &COLLECTION,
+                &Action::OperatorRefund,
+            ),
+            collection_message(
+                "solana-devnet",
+                CANISTER,
+                &COLLECTION,
                 &Action::Vote(Choice::NotReleased),
             ),
             collection_message(
@@ -421,6 +458,12 @@ mod tests {
     fn distinct_messages_render_distinctly() {
         let messages = [
             collection_message("solana-devnet", CANISTER, &COLLECTION, &Action::Released),
+            collection_message(
+                "solana-devnet",
+                CANISTER,
+                &COLLECTION,
+                &Action::OperatorRefund,
+            ),
             collection_message(
                 "solana-devnet",
                 CANISTER,

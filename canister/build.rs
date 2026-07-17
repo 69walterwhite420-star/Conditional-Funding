@@ -42,6 +42,7 @@ fn main() {
     let voting_period = must("voting_period");
     let approval_threshold = must("approval_threshold");
     let quorum_weight = must("quorum_weight");
+    let operator_wallet = value_of_opt(head, "operator_wallet").unwrap_or_default();
 
     let mut chains = String::new();
     for block in toml.split("[[chain]]").skip(1) {
@@ -74,6 +75,8 @@ fn main() {
              pub const APPROVAL_THRESHOLD: u16 = {approval_threshold};\n\
              /// Minimal total voted weight, in minor units of reputation.\n\
              pub const QUORUM_WEIGHT: u128 = {quorum_weight};\n\
+             /// The platform operator's wallet; empty until a real deploy pins it.\n\
+             pub const OPERATOR_WALLET: &str = {operator_wallet:?};\n\
              /// Chain table from config/{profile}.toml.\n\
              pub const CHAINS: &[ChainSpec] = &[\n{chains}];\n"
         ),

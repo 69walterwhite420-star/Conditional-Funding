@@ -41,6 +41,7 @@ pub(crate) type Memory = VirtualMemory<DefaultMemoryImpl>;
 
 pub(crate) const COLLECTIONS_MEMORY: MemoryId = MemoryId::new(0);
 pub(crate) const CROWN_INDEX_MEMORY: MemoryId = MemoryId::new(1);
+pub(crate) const OPERATOR_WALLET_MEMORY: MemoryId = MemoryId::new(2);
 
 /// The timer only backstops "time first" inside every step: a late tick can
 /// delay a due transition, never corrupt it.
@@ -64,10 +65,27 @@ thread_local! {
     /// deploys, where the baked config value is the only authority.
     static CROWN_INDEX_OVERRIDE: RefCell<StableCell<Vec<u8>, Memory>> =
         RefCell::new(StableCell::init(memory(CROWN_INDEX_MEMORY), Vec::new()));
+
+    /// Local-testing override of the operator wallet; empty on real deploys,
+    /// where the baked config value is the only authority.
+    static OPERATOR_WALLET_OVERRIDE: RefCell<StableCell<Vec<u8>, Memory>> =
+        RefCell::new(StableCell::init(memory(OPERATOR_WALLET_MEMORY), Vec::new()));
 }
 
 pub(crate) fn crown_index() -> Option<candid::Principal> {
     CROWN_INDEX_OVERRIDE.with_borrow(|cell| weight::resolve(cell.get(), CROWN_INDEX))
+}
+
+/// The operator wallet: the override if set, else the baked config value.
+/// `None` while neither pins one — then no operator refund exists.
+pub(crate) fn operator_wallet() -> Option<[u8; 32]> {
+    let stored = OPERATOR_WALLET_OVERRIDE.with_borrow(|cell| cell.get().clone());
+    let bytes = if stored.is_empty() {
+        bs58::decode(OPERATOR_WALLET).into_vec().ok()?
+    } else {
+        stored
+    };
+    bytes.try_into().ok()
 }
 
 pub(crate) fn memory(id: MemoryId) -> Memory {
@@ -135,6 +153,10 @@ pub struct CollectionRecord {
     pub quorum_weight: u128,
     pub state: StateView,
     pub votes: Vec<VoteView>,
+    /// Set exactly when the refund verdict was forced by the platform
+    /// operator (game-spec §11) — the censorship move, attributed forever.
+    /// `None` on every other path to a verdict.
+    pub operator_refunded_at: Option<u64>,
 }
 
 pub(crate) fn state_to_view(state: &logic::State) -> StateView {
@@ -331,6 +353,7 @@ fn schedule_tick(delay: Duration) {
 #[derive(CandidType, Deserialize)]
 pub struct Overrides {
     pub crown_index: Option<candid::Principal>,
+    pub operator_wallet: Option<serde_bytes::ByteBuf>,
 }
 
 #[ic_cdk::init]
@@ -344,6 +367,12 @@ fn init(overrides: Option<Overrides>) {
         }
         if let Some(principal) = overrides.crown_index {
             CROWN_INDEX_OVERRIDE.with_borrow_mut(|cell| cell.set(principal.as_slice().to_vec()));
+        }
+        if let Some(wallet) = overrides.operator_wallet {
+            if wallet.len() != 32 {
+                ic_cdk::trap("operator wallet override: not 32 bytes");
+            }
+            OPERATOR_WALLET_OVERRIDE.with_borrow_mut(|cell| cell.set(wallet.into_vec()));
         }
     }
     certify::recertify();
