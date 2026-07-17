@@ -50,6 +50,7 @@ impl Choice {
 pub enum Action {
     Create { goal: u64, duration: u64 },
     Released,
+    KmCancel,
     Vote(Choice),
     OperatorRefund,
 }
@@ -60,6 +61,7 @@ impl Action {
         match self {
             Action::Create { .. } => "create",
             Action::Released => "released",
+            Action::KmCancel => "cancel",
             Action::Vote(_) => "vote",
             Action::OperatorRefund => "operator-refund",
         }
@@ -108,8 +110,8 @@ pub fn spec_of(chain: &str) -> Result<&'static ChainSpec, AuthError> {
 /// choice: released
 /// ```
 ///
-/// `create` adds `goal:` and `duration:`; `released` and `operator-refund`
-/// add nothing.
+/// `create` adds `goal:` and `duration:`; `released`, `cancel` and
+/// `operator-refund` add nothing.
 ///
 /// The encoding is injective — two different messages cannot render to the
 /// same text — because the keys are fixed and ordered, the action decides
@@ -136,7 +138,7 @@ pub fn collection_message(
             out.push_str(&format!("duration: {duration}\n"));
         }
         Action::Vote(choice) => out.push_str(&format!("choice: {}\n", choice.word())),
-        Action::Released | Action::OperatorRefund => {}
+        Action::Released | Action::KmCancel | Action::OperatorRefund => {}
     }
     out
 }
@@ -342,6 +344,20 @@ mod tests {
     }
 
     #[test]
+    fn km_cancel_message_is_pinned() {
+        assert_eq!(
+            collection_message("solana-devnet", CANISTER, &COLLECTION, &Action::KmCancel),
+            format!(
+                "crown:conditional-funding:v1\n\
+                 action: cancel\n\
+                 chain: solana-devnet\n\
+                 canister: {CANISTER}\n\
+                 collection: {COLLECTION_HEX}\n"
+            )
+        );
+    }
+
+    #[test]
     fn operator_refund_message_is_pinned() {
         assert_eq!(
             collection_message(
@@ -415,6 +431,7 @@ mod tests {
     fn every_message_is_printable_ascii() {
         let messages = [
             collection_message("solana-devnet", CANISTER, &COLLECTION, &Action::Released),
+            collection_message("solana-devnet", CANISTER, &COLLECTION, &Action::KmCancel),
             collection_message(
                 "solana-devnet",
                 CANISTER,
@@ -458,6 +475,7 @@ mod tests {
     fn distinct_messages_render_distinctly() {
         let messages = [
             collection_message("solana-devnet", CANISTER, &COLLECTION, &Action::Released),
+            collection_message("solana-devnet", CANISTER, &COLLECTION, &Action::KmCancel),
             collection_message(
                 "solana-devnet",
                 CANISTER,

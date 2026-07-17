@@ -156,6 +156,42 @@ fn released(arg: ReleasedArg) -> Result<(), String> {
 }
 
 #[derive(CandidType, Deserialize)]
+pub struct KmCancelArg {
+    pub chain: String,
+    pub collection_id: ByteBuf,
+    pub signature: ByteBuf,
+}
+
+/// The KM aborts their own collection early (docs/game-spec.md §4): refund
+/// for everyone without waiting out the duration. FUNDING only — "released"
+/// hands the work to the vote and closes this door.
+#[ic_cdk::update]
+fn km_cancel(arg: KmCancelArg) -> Result<(), String> {
+    let key = crate::collection_key(&arg.chain, &arg.collection_id);
+    let mut record =
+        crate::load_collection(&key).ok_or_else(|| "unknown collection".to_string())?;
+
+    let message = auth::collection_message(
+        &arg.chain,
+        &canister_text(),
+        &arg.collection_id,
+        &auth::Action::KmCancel,
+    );
+    auth::verify_wallet_signature(message.as_bytes(), &arg.signature, &record.km)
+        .map_err(|e| e.text().to_string())?;
+
+    let mut collection = record.to_logic();
+    let result = logic::step(
+        &mut collection,
+        logic::Action::KmCancel,
+        crate::now_seconds(),
+    );
+    record.absorb(&collection);
+    crate::save_collection(&record);
+    result.map_err(step_error_text)
+}
+
+#[derive(CandidType, Deserialize)]
 pub struct OperatorRefundArg {
     pub chain: String,
     pub collection_id: ByteBuf,

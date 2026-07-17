@@ -392,3 +392,40 @@ fn operator_refund_rejects_foreign_wallets() {
     assert_eq!(record.state, conditional_funding::StateView::Funding);
     assert!(record.operator_refunded_at.is_none());
 }
+
+#[test]
+#[ignore = "needs pocket-ic; run scripts/test-canister.sh"]
+fn km_cancel_refunds_early_but_not_from_voting() {
+    let (pic, canister) = setup();
+    let km = wallet(1);
+
+    // Only the KM's own pen opens the early exit.
+    let created = create_collection(&pic, canister, &km, 1, DURATION).unwrap();
+    let error = km_cancel(&pic, canister, &created.collection_id, &wallet(9)).unwrap_err();
+    assert_eq!(error, "bad signature");
+
+    km_cancel(&pic, canister, &created.collection_id, &km).unwrap();
+    let record = collection_state(&fetch_collection(&pic, canister, &created.collection_id));
+    assert_eq!(
+        record.state,
+        conditional_funding::StateView::Decided {
+            outcome: conditional_funding::OutcomeView::Refund
+        }
+    );
+    // The KM's own cancel is not the operator's censorship move.
+    assert!(record.operator_refunded_at.is_none());
+
+    // Replay is a no-op on the dead collection.
+    let error = km_cancel(&pic, canister, &created.collection_id, &km).unwrap_err();
+    assert_eq!(error, "invalid transition");
+
+    // "released" hands the work to the vote and closes this door.
+    let voting = create_collection(&pic, canister, &km, 2, DURATION).unwrap();
+    released(&pic, canister, &voting.collection_id, &km).unwrap();
+    let error = km_cancel(&pic, canister, &voting.collection_id, &km).unwrap_err();
+    assert_eq!(error, "invalid transition");
+    assert!(matches!(
+        collection_state(&fetch_collection(&pic, canister, &voting.collection_id)).state,
+        conditional_funding::StateView::Voting { .. }
+    ));
+}

@@ -56,6 +56,10 @@ pub struct Collection {
 pub enum Action {
     /// The KM claims the release; voting starts. Not a payout button.
     Released,
+    /// The KM aborts their own collection early: refund for everyone
+    /// without waiting out the duration. FUNDING only — "released" hands
+    /// the work to the vote and closes this door.
+    KmCancel,
     /// A reputation holder votes.
     Vote(Vote),
     /// The platform operator forces the refund verdict — the censorship
@@ -108,11 +112,11 @@ pub fn step(collection: &mut Collection, action: Action, now: u64) -> Result<(),
     advance(collection, now)?;
     let next = match (collection.state.clone(), action) {
         (State::Funding, Action::Released) => Some(State::Voting { started_at: now }),
-        (State::Funding, Action::OperatorRefund) | (State::Voting { .. }, Action::OperatorRefund) => {
-            Some(State::Decided {
-                outcome: Outcome::Refund,
-            })
-        }
+        (State::Funding, Action::KmCancel)
+        | (State::Funding, Action::OperatorRefund)
+        | (State::Voting { .. }, Action::OperatorRefund) => Some(State::Decided {
+            outcome: Outcome::Refund,
+        }),
         (State::Voting { .. }, Action::Vote(vote)) => {
             if vote.weight < MIN_VOTE_WEIGHT {
                 return Err(StepError::WeightBelowThreshold);
@@ -129,8 +133,10 @@ pub fn step(collection: &mut Collection, action: Action, now: u64) -> Result<(),
         // Everything not drawn on the diagram (docs/game-spec.md §4).
         (State::Funding, Action::Vote(_))
         | (State::Voting { .. }, Action::Released)
+        | (State::Voting { .. }, Action::KmCancel)
         | (State::Decided { .. }, Action::Released)
         | (State::Decided { .. }, Action::Vote(_))
+        | (State::Decided { .. }, Action::KmCancel)
         | (State::Decided { .. }, Action::OperatorRefund) => {
             return Err(StepError::InvalidTransition);
         }
@@ -224,6 +230,7 @@ mod tests {
                 prop_oneof![
                     Just(ActionKind::Released),
                     Just(ActionKind::Vote),
+                    Just(ActionKind::KmCancel),
                     Just(ActionKind::OperatorRefund),
                     Just(ActionKind::Tick),
                 ],
@@ -248,6 +255,7 @@ mod tests {
                             };
                             Action::Vote(vote(voter, choice, weight))
                         }
+                        ActionKind::KmCancel => Action::KmCancel,
                         ActionKind::OperatorRefund => Action::OperatorRefund,
                         ActionKind::Tick => Action::Tick,
                     };
@@ -261,6 +269,7 @@ mod tests {
     enum ActionKind {
         Released,
         Vote,
+        KmCancel,
         OperatorRefund,
         Tick,
     }
@@ -306,6 +315,28 @@ mod tests {
     }
 
     // --- the drawn diagram ---------------------------------------------
+
+    #[test]
+    fn km_cancel_refunds_funding_only() {
+        // The KM releases everyone early…
+        let mut c = collection();
+        step(&mut c, Action::KmCancel, T0 + 1).unwrap();
+        assert_eq!(
+            c.state,
+            State::Decided {
+                outcome: Outcome::Refund
+            }
+        );
+
+        // …but "released" hands the work to the vote and closes this door.
+        let mut c = collection();
+        step(&mut c, Action::Released, T0 + 1).unwrap();
+        assert_eq!(
+            step(&mut c, Action::KmCancel, T0 + 2),
+            Err(StepError::InvalidTransition)
+        );
+        assert_eq!(c.state, State::Voting { started_at: T0 + 1 });
+    }
 
     #[test]
     fn operator_refund_refunds_every_live_state() {
@@ -511,8 +542,9 @@ mod tests {
                 // The diagram, restated independently of `step` (wildcards
                 // are fine here: the machine itself matches exhaustively).
                 let drawn = match (&before.state, &action) {
-                    (State::Funding, Action::Released) => now < T0 + DURATION,
-                    (State::Funding, Action::OperatorRefund) => now < T0 + DURATION,
+                    (State::Funding, Action::Released)
+                    | (State::Funding, Action::KmCancel)
+                    | (State::Funding, Action::OperatorRefund) => now < T0 + DURATION,
                     (State::Voting { .. }, Action::Vote(_))
                     | (State::Voting { .. }, Action::OperatorRefund) => true,
                     (_, Action::Tick) => true,

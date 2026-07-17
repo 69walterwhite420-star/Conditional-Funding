@@ -5,7 +5,9 @@
 #![allow(dead_code)] // each test binary uses its own subset
 
 use candid::{Decode, Encode, Principal};
-use conditional_funding::api::{CertifiedCollection, CreateArg, OperatorRefundArg, ReleasedArg};
+use conditional_funding::api::{
+    CertifiedCollection, CreateArg, KmCancelArg, OperatorRefundArg, ReleasedArg,
+};
 use conditional_funding::{CollectionRecord, auth, collection_key};
 use ic_certification::{Certificate, HashTree, LookupResult};
 use pocket_ic::{PocketIc, PocketIcBuilder};
@@ -203,6 +205,28 @@ pub fn released(
     };
     let (result,): (Result<(), String>,) =
         update(pic, canister, "released", Encode!(&arg).unwrap());
+    result
+}
+
+pub fn km_cancel(
+    pic: &PocketIc,
+    canister: Principal,
+    collection_id: &[u8],
+    signer: &Wallet,
+) -> Result<(), String> {
+    let message = auth::collection_message(
+        CHAIN,
+        &canister.to_text(),
+        collection_id,
+        &auth::Action::KmCancel,
+    );
+    let arg = KmCancelArg {
+        chain: CHAIN.to_string(),
+        collection_id: ByteBuf::from(collection_id.to_vec()),
+        signature: ByteBuf::from(sign(signer, message.as_bytes())),
+    };
+    let (result,): (Result<(), String>,) =
+        update(pic, canister, "km_cancel", Encode!(&arg).unwrap());
     result
 }
 

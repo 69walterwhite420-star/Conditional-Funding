@@ -1,6 +1,7 @@
 // Update surface is frozen by docs/standards.md: only
-// {create_collection, released, vote, request_signature, operator_refund}
-// may ever appear as non-query methods; the CI lint fails on anything else.
+// {create_collection, released, km_cancel, vote, request_signature,
+// operator_refund} may ever appear as non-query methods; the CI lint fails
+// on anything else.
 
 type Outcome = variant { settle; refund };
 type State = variant {
@@ -46,6 +47,11 @@ type ReleasedArg = record {
   collection_id : blob;
   signature : blob;
 };
+type KmCancelArg = record {
+  chain : text;
+  collection_id : blob;
+  signature : blob;
+};
 type OperatorRefundArg = record {
   chain : text;
   collection_id : blob;
@@ -83,6 +89,7 @@ type Overrides = record {
 service : (opt Overrides) -> {
   create_collection : (CreateArg) -> (CreateResult);
   released : (ReleasedArg) -> (ActionResult);
+  km_cancel : (KmCancelArg) -> (ActionResult);
   vote : (VoteArg) -> (ActionResult);
   request_signature : (RequestSignatureArg) -> (SignatureResult);
   operator_refund : (OperatorRefundArg) -> (ActionResult);
