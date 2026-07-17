@@ -10,7 +10,7 @@
 | `logic` не знает про чейн и криптографию | адреса — непрозрачные байты | `grep -riE 'solana\|ed25519\|sha256\|candid' logic/src/` пусто |
 | Канистра не двигает деньги | нет переводов, нет знания о сплиттере, флоре и казне | `grep -riE 'transfer\|approve\|splitter\|treasury' canister/src/` пусто |
 | Канистра не читает внешние сети | нет outcalls, нет RPC-канистр | `grep -r 'http_request' canister/src/` пусто; внешние вызовы только к management canister и `crown_index` из конфига |
-| Update-поверхность фиксирована | четыре метода | парсер `.did` падает на update вне `{create_collection, released, vote, request_signature}` |
+| Update-поверхность фиксирована | шесть методов | парсер `.did` падает на update вне `{create_collection, released, km_cancel, vote, request_signature, operator_refund}` |
 | Авторизация не по principal | только подпись кошелька; `request_signature` бесправен | `grep -r 'caller' canister/src/` пусто |
 | Ядро и фабрика не тронуты | отдельный репозиторий | CI падает, если в репозитории есть путь `crown-core/` или `crown-factory/` |
 

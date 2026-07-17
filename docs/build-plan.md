@@ -21,7 +21,7 @@
 
 **Ядро и фабрика в этом плане не участвуют.** Оба готовы в devnet-объёме (ядро S0–S3, фабрика F0–F5, `factories[]` пиннуты) и не трогаются ни одной строкой.
 
-**Дополнение от 2026-07-17:** операторский возврат (game-spec §11) — подпись кошелька из `operator_wallet` конфига фиксирует `refund` до вердикта; атрибуция `operator_refunded_at` сертифицирована. Тем же заходом — отмена КМ (`km_cancel`, слово `cancel`): досрочный `refund` всем, только из `FUNDING`. `LOGIC_VERSION` 2. Ончейн-программы, соль, `.did`-типы клиентов — не тронуты; апгрейд канистры совместим (поле `opt`, старые записи читаются).
+Операторский возврат (game-spec §11): подпись кошелька из `operator_wallet` фиксирует `refund` до вердикта, атрибуция `operator_refunded_at` сертифицирована. Отмена КМ (`km_cancel`): досрочный `refund` всем, только из `FUNDING`. `LOGIC_VERSION` = 2.
 
 Всё, что не в таблице, — в `post-game.md`. Не строим. Не готовим место. Не оставляем хуков.
 
@@ -40,7 +40,7 @@
 2. `grep -rE 'ic_cdk|std::(fs|net|time)|reqwest' logic/src/` → пусто.
 3. `grep -riE 'solana|ed25519|sha256|candid' logic/src/` → пусто. Логика не знает про чейн и криптографию.
 4. `grep -riE 'transfer|approve|splitter|treasury' canister/src/` → пусто; `grep -r 'http_request' canister/src/` → пусто. Канистра не двигает деньги и не читает внешние сети.
-5. Парсер `.did`: update-методы — ровно `{create_collection, released, vote, request_signature}`. Любой сверх списка роняет CI.
+5. Парсер `.did`: update-методы — ровно `{create_collection, released, km_cancel, vote, request_signature, operator_refund}`. Любой сверх списка роняет CI.
 
 **DoD.** Дерево совпадает с картой в `CLAUDE.md`. Пять линтов зелёные на пустом репозитории. Ни одного сетевого значения, адреса или principal в коде.
 
