@@ -1,5 +1,5 @@
 // Update surface is frozen by docs/standards.md: only
-// {create_collection, released, km_cancel, vote, request_signature,
+// {create_collection, ready, recipient_cancel, vote, request_signature,
 // operator_refund} may ever appear as non-query methods; the CI lint fails
 // on anything else.
 
@@ -9,13 +9,13 @@ type State = variant {
   voting : record { started_at : nat64 };
   decided : record { outcome : Outcome };
 };
-type Choice = variant { released; not_released };
+type Choice = variant { done; not_done };
 type Vote = record { voter : blob; choice : Choice; weight : nat };
 type Collection = record {
   chain : text;
   collection_id : blob;
-  km : blob;
-  km_nonce : nat64;
+  recipient : blob;
+  recipient_nonce : nat64;
   goal : nat64;
   resolver : blob;
   created_at : nat64;
@@ -36,18 +36,18 @@ type CertifiedCollection = record {
 };
 type CreateArg = record {
   chain : text;
-  km : blob;
-  km_nonce : nat64;
+  recipient : blob;
+  recipient_nonce : nat64;
   goal : nat64;
   duration : nat64;
   signature : blob;
 };
-type ReleasedArg = record {
+type ReadyArg = record {
   chain : text;
   collection_id : blob;
   signature : blob;
 };
-type KmCancelArg = record {
+type RecipientCancelArg = record {
   chain : text;
   collection_id : blob;
   signature : blob;
@@ -88,8 +88,8 @@ type Overrides = record {
 
 service : (opt Overrides) -> {
   create_collection : (CreateArg) -> (CreateResult);
-  released : (ReleasedArg) -> (ActionResult);
-  km_cancel : (KmCancelArg) -> (ActionResult);
+  ready : (ReadyArg) -> (ActionResult);
+  recipient_cancel : (RecipientCancelArg) -> (ActionResult);
   vote : (VoteArg) -> (ActionResult);
   request_signature : (RequestSignatureArg) -> (SignatureResult);
   operator_refund : (OperatorRefundArg) -> (ActionResult);

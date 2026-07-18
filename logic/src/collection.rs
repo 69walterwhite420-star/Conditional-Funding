@@ -18,7 +18,7 @@ use crate::vote::{MIN_VOTE_WEIGHT, Vote};
 pub const LOGIC_VERSION: u32 = 2;
 
 /// All times are unix seconds; time is always an argument, never a syscall.
-/// The recipient's window to press "released" runs from creation.
+/// The recipient's window to press "ready" runs from creation.
 pub const MIN_DURATION: u64 = 60; // 1 minute
 pub const MAX_DURATION: u64 = 7_776_000; // 90 days
 
@@ -55,11 +55,11 @@ pub struct Collection {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     /// The recipient claims the release; voting starts. Not a payout button.
-    Released,
+    Ready,
     /// The recipient aborts their own collection early: refund for everyone
-    /// without waiting out the duration. FUNDING only — "released" hands
+    /// without waiting out the duration. FUNDING only — "ready" hands
     /// the work to the vote and closes this door.
-    KmCancel,
+    RecipientCancel,
     /// A reputation holder votes.
     Vote(Vote),
     /// The platform operator forces the refund verdict — the censorship
@@ -111,8 +111,8 @@ pub fn create(now: u64, profile: &Profile, duration: u64) -> Result<Collection, 
 pub fn step(collection: &mut Collection, action: Action, now: u64) -> Result<(), StepError> {
     advance(collection, now)?;
     let next = match (collection.state.clone(), action) {
-        (State::Funding, Action::Released) => Some(State::Voting { started_at: now }),
-        (State::Funding, Action::KmCancel)
+        (State::Funding, Action::Ready) => Some(State::Voting { started_at: now }),
+        (State::Funding, Action::RecipientCancel)
         | (State::Funding, Action::OperatorRefund)
         | (State::Voting { .. }, Action::OperatorRefund) => Some(State::Decided {
             outcome: Outcome::Refund,
@@ -132,11 +132,11 @@ pub fn step(collection: &mut Collection, action: Action, now: u64) -> Result<(),
         | (State::Decided { .. }, Action::Tick) => None,
         // Everything not drawn on the diagram (docs/game-spec.md §4).
         (State::Funding, Action::Vote(_))
-        | (State::Voting { .. }, Action::Released)
-        | (State::Voting { .. }, Action::KmCancel)
-        | (State::Decided { .. }, Action::Released)
+        | (State::Voting { .. }, Action::Ready)
+        | (State::Voting { .. }, Action::RecipientCancel)
+        | (State::Decided { .. }, Action::Ready)
         | (State::Decided { .. }, Action::Vote(_))
-        | (State::Decided { .. }, Action::KmCancel)
+        | (State::Decided { .. }, Action::RecipientCancel)
         | (State::Decided { .. }, Action::OperatorRefund) => {
             return Err(StepError::InvalidTransition);
         }
@@ -228,9 +228,9 @@ mod tests {
         proptest::collection::vec(
             (
                 prop_oneof![
-                    Just(ActionKind::Released),
+                    Just(ActionKind::Ready),
                     Just(ActionKind::Vote),
-                    Just(ActionKind::KmCancel),
+                    Just(ActionKind::RecipientCancel),
                     Just(ActionKind::OperatorRefund),
                     Just(ActionKind::Tick),
                 ],
@@ -244,18 +244,18 @@ mod tests {
         .prop_map(|entries| {
             entries
                 .into_iter()
-                .map(|(kind, voter, released, weight, offset)| {
+                .map(|(kind, voter, done, weight, offset)| {
                     let action = match kind {
-                        ActionKind::Released => Action::Released,
+                        ActionKind::Ready => Action::Ready,
                         ActionKind::Vote => {
-                            let choice = if released {
-                                Choice::Released
+                            let choice = if done {
+                                Choice::Done
                             } else {
-                                Choice::NotReleased
+                                Choice::NotDone
                             };
                             Action::Vote(vote(voter, choice, weight))
                         }
-                        ActionKind::KmCancel => Action::KmCancel,
+                        ActionKind::RecipientCancel => Action::RecipientCancel,
                         ActionKind::OperatorRefund => Action::OperatorRefund,
                         ActionKind::Tick => Action::Tick,
                     };
@@ -267,9 +267,9 @@ mod tests {
 
     #[derive(Clone, Copy, Debug)]
     enum ActionKind {
-        Released,
+        Ready,
         Vote,
-        KmCancel,
+        RecipientCancel,
         OperatorRefund,
         Tick,
     }
@@ -320,7 +320,7 @@ mod tests {
     fn recipient_cancel_refunds_funding_only() {
         // The recipient releases everyone early…
         let mut c = collection();
-        step(&mut c, Action::KmCancel, T0 + 1).unwrap();
+        step(&mut c, Action::RecipientCancel, T0 + 1).unwrap();
         assert_eq!(
             c.state,
             State::Decided {
@@ -328,11 +328,11 @@ mod tests {
             }
         );
 
-        // …but "released" hands the work to the vote and closes this door.
+        // …but "ready" hands the work to the vote and closes this door.
         let mut c = collection();
-        step(&mut c, Action::Released, T0 + 1).unwrap();
+        step(&mut c, Action::Ready, T0 + 1).unwrap();
         assert_eq!(
-            step(&mut c, Action::KmCancel, T0 + 2),
+            step(&mut c, Action::RecipientCancel, T0 + 2),
             Err(StepError::InvalidTransition)
         );
         assert_eq!(c.state, State::Voting { started_at: T0 + 1 });
@@ -352,10 +352,10 @@ mod tests {
         );
 
         let mut c = collection();
-        step(&mut c, Action::Released, T0 + 1).unwrap();
+        step(&mut c, Action::Ready, T0 + 1).unwrap();
         step(
             &mut c,
-            Action::Vote(vote(0, Choice::Released, MIN_VOTE_WEIGHT)),
+            Action::Vote(vote(0, Choice::Done, MIN_VOTE_WEIGHT)),
             T0 + 2,
         )
         .unwrap();
@@ -374,10 +374,10 @@ mod tests {
         // A voting window that already ended tallies first; the operator
         // cannot flip the tallied settle.
         let mut c = collection();
-        step(&mut c, Action::Released, T0 + 1).unwrap();
+        step(&mut c, Action::Ready, T0 + 1).unwrap();
         step(
             &mut c,
-            Action::Vote(vote(0, Choice::Released, 200_000)),
+            Action::Vote(vote(0, Choice::Done, 200_000)),
             T0 + 2,
         )
         .unwrap();
@@ -395,16 +395,16 @@ mod tests {
     }
 
     #[test]
-    fn released_opens_voting() {
+    fn ready_opens_voting() {
         let mut c = collection();
-        step(&mut c, Action::Released, T0 + 1).unwrap();
+        step(&mut c, Action::Ready, T0 + 1).unwrap();
         assert_eq!(c.state, State::Voting { started_at: T0 + 1 });
     }
 
     #[test]
-    fn released_works_until_the_last_second() {
+    fn ready_works_until_the_last_second() {
         let mut c = collection();
-        step(&mut c, Action::Released, T0 + DURATION - 1).unwrap();
+        step(&mut c, Action::Ready, T0 + DURATION - 1).unwrap();
         assert!(matches!(c.state, State::Voting { .. }));
     }
 
@@ -421,10 +421,10 @@ mod tests {
     }
 
     #[test]
-    fn released_after_expiry_is_rejected_and_refunds() {
+    fn ready_after_expiry_is_rejected_and_refunds() {
         let mut c = collection();
         assert_eq!(
-            step(&mut c, Action::Released, T0 + DURATION),
+            step(&mut c, Action::Ready, T0 + DURATION),
             Err(StepError::InvalidTransition)
         );
         // The due time transition persisted even though the action failed.
@@ -439,10 +439,10 @@ mod tests {
     #[test]
     fn voting_tallies_at_period_end() {
         let mut c = collection();
-        step(&mut c, Action::Released, T0 + 1).unwrap();
+        step(&mut c, Action::Ready, T0 + 1).unwrap();
         step(
             &mut c,
-            Action::Vote(vote(0, Choice::Released, 200_000)),
+            Action::Vote(vote(0, Choice::Done, 200_000)),
             T0 + 2,
         )
         .unwrap();
@@ -458,7 +458,7 @@ mod tests {
     #[test]
     fn empty_voting_refunds() {
         let mut c = collection();
-        step(&mut c, Action::Released, T0 + 1).unwrap();
+        step(&mut c, Action::Ready, T0 + 1).unwrap();
         step(&mut c, Action::Tick, T0 + 1 + VOTING_PERIOD).unwrap();
         assert_eq!(
             c.state,
@@ -473,11 +473,11 @@ mod tests {
     #[test]
     fn vote_below_weight_threshold_is_rejected() {
         let mut c = collection();
-        step(&mut c, Action::Released, T0 + 1).unwrap();
+        step(&mut c, Action::Ready, T0 + 1).unwrap();
         assert_eq!(
             step(
                 &mut c,
-                Action::Vote(vote(0, Choice::Released, MIN_VOTE_WEIGHT - 1)),
+                Action::Vote(vote(0, Choice::Done, MIN_VOTE_WEIGHT - 1)),
                 T0 + 2,
             ),
             Err(StepError::WeightBelowThreshold)
@@ -488,33 +488,33 @@ mod tests {
     #[test]
     fn duplicate_voter_is_rejected_and_counts_once() {
         let mut c = collection();
-        step(&mut c, Action::Released, T0 + 1).unwrap();
+        step(&mut c, Action::Ready, T0 + 1).unwrap();
         step(
             &mut c,
-            Action::Vote(vote(0, Choice::Released, 200_000)),
+            Action::Vote(vote(0, Choice::Done, 200_000)),
             T0 + 2,
         )
         .unwrap();
         assert_eq!(
             step(
                 &mut c,
-                Action::Vote(vote(0, Choice::NotReleased, 900_000)),
+                Action::Vote(vote(0, Choice::NotDone, 900_000)),
                 T0 + 3,
             ),
             Err(StepError::DuplicateVoter)
         );
         assert_eq!(c.votes.len(), 1);
-        assert_eq!(c.votes[0], vote(0, Choice::Released, 200_000));
+        assert_eq!(c.votes[0], vote(0, Choice::Done, 200_000));
     }
 
     #[test]
     fn vote_at_period_end_is_too_late() {
         let mut c = collection();
-        step(&mut c, Action::Released, T0 + 1).unwrap();
+        step(&mut c, Action::Ready, T0 + 1).unwrap();
         assert_eq!(
             step(
                 &mut c,
-                Action::Vote(vote(0, Choice::Released, 200_000)),
+                Action::Vote(vote(0, Choice::Done, 200_000)),
                 T0 + 1 + VOTING_PERIOD,
             ),
             Err(StepError::InvalidTransition)
@@ -542,8 +542,8 @@ mod tests {
                 // The diagram, restated independently of `step` (wildcards
                 // are fine here: the machine itself matches exhaustively).
                 let drawn = match (&before.state, &action) {
-                    (State::Funding, Action::Released)
-                    | (State::Funding, Action::KmCancel)
+                    (State::Funding, Action::Ready)
+                    | (State::Funding, Action::RecipientCancel)
                     | (State::Funding, Action::OperatorRefund) => now < T0 + DURATION,
                     (State::Voting { .. }, Action::Vote(_))
                     | (State::Voting { .. }, Action::OperatorRefund) => true,
@@ -566,7 +566,7 @@ mod tests {
         fn decided_is_absorbing(seq in actions(), release_first in any::<bool>()) {
             let mut c = collection();
             if release_first {
-                step(&mut c, Action::Released, T0 + 1).unwrap();
+                step(&mut c, Action::Ready, T0 + 1).unwrap();
                 step(&mut c, Action::Tick, T0 + 1 + VOTING_PERIOD).unwrap();
             } else {
                 step(&mut c, Action::Tick, T0 + DURATION).unwrap();
@@ -587,7 +587,7 @@ mod tests {
             let mut c = collection();
             step(&mut c, Action::Tick, T0 + DURATION).unwrap();
             for offset in offsets {
-                let _ = step(&mut c, Action::Released, T0 + offset);
+                let _ = step(&mut c, Action::Ready, T0 + offset);
                 prop_assert_eq!(
                     &c.state,
                     &State::Decided { outcome: Outcome::Refund }
@@ -613,7 +613,7 @@ mod tests {
         #[test]
         fn tally_matches_verdict(seq in actions()) {
             let mut c = collection();
-            step(&mut c, Action::Released, T0 + 1).unwrap();
+            step(&mut c, Action::Ready, T0 + 1).unwrap();
             for (action, now) in seq {
                 if let Action::Vote(_) = &action {
                     let _ = step(&mut c, action, now.min(T0 + VOTING_PERIOD));

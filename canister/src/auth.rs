@@ -30,15 +30,15 @@ pub const COLLECTION_TAG: &[u8] = b"crown:conditional-funding";
 /// The vote, as the message spells it. Words are frozen forever.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Choice {
-    Released,
-    NotReleased,
+    Done,
+    NotDone,
 }
 
 impl Choice {
     pub fn word(self) -> &'static str {
         match self {
-            Choice::Released => "released",
-            Choice::NotReleased => "not_released",
+            Choice::Done => "done",
+            Choice::NotDone => "not_done",
         }
     }
 }
@@ -49,8 +49,8 @@ impl Choice {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Create { goal: u64, duration: u64 },
-    Released,
-    KmCancel,
+    Ready,
+    RecipientCancel,
     Vote(Choice),
     OperatorRefund,
 }
@@ -60,8 +60,8 @@ impl Action {
     pub fn word(&self) -> &'static str {
         match self {
             Action::Create { .. } => "create",
-            Action::Released => "released",
-            Action::KmCancel => "cancel",
+            Action::Ready => "ready",
+            Action::RecipientCancel => "cancel",
             Action::Vote(_) => "vote",
             Action::OperatorRefund => "operator-refund",
         }
@@ -107,10 +107,10 @@ pub fn spec_of(chain: &str) -> Result<&'static ChainSpec, AuthError> {
 /// chain: solana-devnet
 /// canister: vpyes-67777-77774-qaaeq-cai
 /// collection: 8290545b8688a98c920c2e4c4979b69a0923c956d205c901a9dd57d94a91cadd
-/// choice: released
+/// choice: done
 /// ```
 ///
-/// `create` adds `goal:` and `duration:`; `released`, `cancel` and
+/// `create` adds `goal:` and `duration:`; `ready`, `cancel` and
 /// `operator-refund` add nothing.
 ///
 /// The encoding is injective — two different messages cannot render to the
@@ -138,7 +138,7 @@ pub fn collection_message(
             out.push_str(&format!("duration: {duration}\n"));
         }
         Action::Vote(choice) => out.push_str(&format!("choice: {}\n", choice.word())),
-        Action::Released | Action::KmCancel | Action::OperatorRefund => {}
+        Action::Ready | Action::RecipientCancel | Action::OperatorRefund => {}
     }
     out
 }
@@ -330,12 +330,12 @@ mod tests {
     const COLLECTION_HEX: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
 
     #[test]
-    fn released_message_is_pinned() {
+    fn ready_message_is_pinned() {
         assert_eq!(
-            collection_message("solana-devnet", CANISTER, &COLLECTION, &Action::Released),
+            collection_message("solana-devnet", CANISTER, &COLLECTION, &Action::Ready),
             format!(
                 "crown:conditional-funding:v1\n\
-                 action: released\n\
+                 action: ready\n\
                  chain: solana-devnet\n\
                  canister: {CANISTER}\n\
                  collection: {COLLECTION_HEX}\n"
@@ -346,7 +346,7 @@ mod tests {
     #[test]
     fn recipient_cancel_message_is_pinned() {
         assert_eq!(
-            collection_message("solana-devnet", CANISTER, &COLLECTION, &Action::KmCancel),
+            collection_message("solana-devnet", CANISTER, &COLLECTION, &Action::RecipientCancel),
             format!(
                 "crown:conditional-funding:v1\n\
                  action: cancel\n\
@@ -403,8 +403,8 @@ mod tests {
     #[test]
     fn vote_message_is_pinned() {
         for (choice, word) in [
-            (Choice::Released, "released"),
-            (Choice::NotReleased, "not_released"),
+            (Choice::Done, "done"),
+            (Choice::NotDone, "not_done"),
         ] {
             assert_eq!(
                 collection_message(
@@ -430,8 +430,8 @@ mod tests {
     #[test]
     fn every_message_is_printable_ascii() {
         let messages = [
-            collection_message("solana-devnet", CANISTER, &COLLECTION, &Action::Released),
-            collection_message("solana-devnet", CANISTER, &COLLECTION, &Action::KmCancel),
+            collection_message("solana-devnet", CANISTER, &COLLECTION, &Action::Ready),
+            collection_message("solana-devnet", CANISTER, &COLLECTION, &Action::RecipientCancel),
             collection_message(
                 "solana-devnet",
                 CANISTER,
@@ -442,7 +442,7 @@ mod tests {
                 "solana-devnet",
                 CANISTER,
                 &COLLECTION,
-                &Action::Vote(Choice::NotReleased),
+                &Action::Vote(Choice::NotDone),
             ),
             collection_message(
                 "solana-devnet",
@@ -474,8 +474,8 @@ mod tests {
     #[test]
     fn distinct_messages_render_distinctly() {
         let messages = [
-            collection_message("solana-devnet", CANISTER, &COLLECTION, &Action::Released),
-            collection_message("solana-devnet", CANISTER, &COLLECTION, &Action::KmCancel),
+            collection_message("solana-devnet", CANISTER, &COLLECTION, &Action::Ready),
+            collection_message("solana-devnet", CANISTER, &COLLECTION, &Action::RecipientCancel),
             collection_message(
                 "solana-devnet",
                 CANISTER,
@@ -486,17 +486,17 @@ mod tests {
                 "solana-devnet",
                 CANISTER,
                 &COLLECTION,
-                &Action::Vote(Choice::Released),
+                &Action::Vote(Choice::Done),
             ),
             collection_message(
                 "solana-devnet",
                 CANISTER,
                 &COLLECTION,
-                &Action::Vote(Choice::NotReleased),
+                &Action::Vote(Choice::NotDone),
             ),
-            collection_message("solana-devnet", CANISTER, &[0xCD; 32], &Action::Released),
-            collection_message("solana-mainnet", CANISTER, &COLLECTION, &Action::Released),
-            collection_message("solana-devnet", "aaaaa-aa", &COLLECTION, &Action::Released),
+            collection_message("solana-devnet", CANISTER, &[0xCD; 32], &Action::Ready),
+            collection_message("solana-mainnet", CANISTER, &COLLECTION, &Action::Ready),
+            collection_message("solana-devnet", "aaaaa-aa", &COLLECTION, &Action::Ready),
             collection_message(
                 "solana-devnet",
                 CANISTER,
@@ -575,7 +575,7 @@ mod tests {
         use ed25519_dalek::Signer;
         let key = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
         let address = key.verifying_key().to_bytes().to_vec();
-        let message = collection_message("solana-devnet", CANISTER, &[2; 32], &Action::Released);
+        let message = collection_message("solana-devnet", CANISTER, &[2; 32], &Action::Ready);
         let sig = key.sign(message.as_bytes()).to_bytes().to_vec();
         verify_wallet_signature(message.as_bytes(), &sig, &address).unwrap();
 
@@ -589,23 +589,23 @@ mod tests {
             Err(AuthError::BadSignature)
         );
         // Foreign collection: same signer, different id.
-        let foreign = collection_message("solana-devnet", CANISTER, &[3; 32], &Action::Released);
+        let foreign = collection_message("solana-devnet", CANISTER, &[3; 32], &Action::Ready);
         assert_eq!(
             verify_wallet_signature(foreign.as_bytes(), &sig, &address),
             Err(AuthError::BadSignature)
         );
         // Foreign canister: same collection, different canister_id.
-        let foreign = collection_message("solana-devnet", "aaaaa-aa", &[2; 32], &Action::Released);
+        let foreign = collection_message("solana-devnet", "aaaaa-aa", &[2; 32], &Action::Ready);
         assert_eq!(
             verify_wallet_signature(foreign.as_bytes(), &sig, &address),
             Err(AuthError::BadSignature)
         );
-        // Foreign action: a released signature does not vote.
+        // Foreign action: a ready signature does not vote.
         let foreign = collection_message(
             "solana-devnet",
             CANISTER,
             &[2; 32],
-            &Action::Vote(Choice::Released),
+            &Action::Vote(Choice::Done),
         );
         assert_eq!(
             verify_wallet_signature(foreign.as_bytes(), &sig, &address),

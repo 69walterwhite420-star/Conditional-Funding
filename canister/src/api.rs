@@ -120,17 +120,17 @@ async fn create_collection(arg: CreateArg) -> Result<ByteBuf, String> {
 }
 
 #[derive(CandidType, Deserialize)]
-pub struct ReleasedArg {
+pub struct ReadyArg {
     pub chain: String,
     pub collection_id: ByteBuf,
     pub signature: ByteBuf,
 }
 
-/// The recipient's only move: "I released" — closes funding, opens voting. Not a
+/// The recipient's only move: "I'm ready" — closes funding, opens voting. Not a
 /// payout button (docs/game-spec.md §4). Time transitions that became due
 /// persist even when the action itself is rejected.
 #[ic_cdk::update]
-fn released(arg: ReleasedArg) -> Result<(), String> {
+fn ready(arg: ReadyArg) -> Result<(), String> {
     let key = crate::collection_key(&arg.chain, &arg.collection_id);
     let mut record =
         crate::load_collection(&key).ok_or_else(|| "unknown collection".to_string())?;
@@ -139,7 +139,7 @@ fn released(arg: ReleasedArg) -> Result<(), String> {
         &arg.chain,
         &canister_text(),
         &arg.collection_id,
-        &auth::Action::Released,
+        &auth::Action::Ready,
     );
     auth::verify_wallet_signature(message.as_bytes(), &arg.signature, &record.recipient)
         .map_err(|e| e.text().to_string())?;
@@ -147,7 +147,7 @@ fn released(arg: ReleasedArg) -> Result<(), String> {
     let mut collection = record.to_logic();
     let result = logic::step(
         &mut collection,
-        logic::Action::Released,
+        logic::Action::Ready,
         crate::now_seconds(),
     );
     record.absorb(&collection);
@@ -156,17 +156,17 @@ fn released(arg: ReleasedArg) -> Result<(), String> {
 }
 
 #[derive(CandidType, Deserialize)]
-pub struct KmCancelArg {
+pub struct RecipientCancelArg {
     pub chain: String,
     pub collection_id: ByteBuf,
     pub signature: ByteBuf,
 }
 
 /// The recipient aborts their own collection early (docs/game-spec.md §4): refund
-/// for everyone without waiting out the duration. FUNDING only — "released"
+/// for everyone without waiting out the duration. FUNDING only — "ready"
 /// hands the work to the vote and closes this door.
 #[ic_cdk::update]
-fn recipient_cancel(arg: KmCancelArg) -> Result<(), String> {
+fn recipient_cancel(arg: RecipientCancelArg) -> Result<(), String> {
     let key = crate::collection_key(&arg.chain, &arg.collection_id);
     let mut record =
         crate::load_collection(&key).ok_or_else(|| "unknown collection".to_string())?;
@@ -175,7 +175,7 @@ fn recipient_cancel(arg: KmCancelArg) -> Result<(), String> {
         &arg.chain,
         &canister_text(),
         &arg.collection_id,
-        &auth::Action::KmCancel,
+        &auth::Action::RecipientCancel,
     );
     auth::verify_wallet_signature(message.as_bytes(), &arg.signature, &record.recipient)
         .map_err(|e| e.text().to_string())?;
@@ -183,7 +183,7 @@ fn recipient_cancel(arg: KmCancelArg) -> Result<(), String> {
     let mut collection = record.to_logic();
     let result = logic::step(
         &mut collection,
-        logic::Action::KmCancel,
+        logic::Action::RecipientCancel,
         crate::now_seconds(),
     );
     record.absorb(&collection);
@@ -252,8 +252,8 @@ async fn vote(arg: VoteArg) -> Result<(), String> {
     // certified write. The message binds neither time nor state, so it is
     // checked first (game-spec §8: signature, dedup, then weight).
     let choice = match arg.choice {
-        crate::ChoiceView::Released => auth::Choice::Released,
-        crate::ChoiceView::NotReleased => auth::Choice::NotReleased,
+        crate::ChoiceView::Done => auth::Choice::Done,
+        crate::ChoiceView::NotDone => auth::Choice::NotDone,
     };
     let message = auth::collection_message(
         &arg.chain,
@@ -298,8 +298,8 @@ async fn vote(arg: VoteArg) -> Result<(), String> {
         logic::Action::Vote(logic::Vote {
             voter: logic::Voter(arg.voter.to_vec()),
             choice: match arg.choice {
-                crate::ChoiceView::Released => logic::Choice::Released,
-                crate::ChoiceView::NotReleased => logic::Choice::NotReleased,
+                crate::ChoiceView::Done => logic::Choice::Done,
+                crate::ChoiceView::NotDone => logic::Choice::NotDone,
             },
             weight,
         }),

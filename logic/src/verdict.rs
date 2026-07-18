@@ -28,7 +28,7 @@ pub struct VerdictParams {
     pub quorum_weight: u128,
 }
 
-/// `Settle` iff the turnout reaches the quorum and the weighted "released"
+/// `Settle` iff the turnout reaches the quorum and the weighted "done"
 /// share strictly exceeds the threshold:
 ///
 /// `yes + no >= quorum_weight` and `yes * SCALE > approval_threshold * (yes + no)`.
@@ -45,8 +45,8 @@ pub fn verdict(votes: &[Vote], params: &VerdictParams) -> Outcome {
     let mut no: u128 = 0;
     for vote in votes {
         let total = match vote.choice {
-            Choice::Released => &mut yes,
-            Choice::NotReleased => &mut no,
+            Choice::Done => &mut yes,
+            Choice::NotDone => &mut no,
         };
         match total.checked_add(vote.weight) {
             Some(sum) => *total = sum,
@@ -108,11 +108,11 @@ mod tests {
                 entries
                     .into_iter()
                     .enumerate()
-                    .map(|(i, (released, weight))| {
-                        let choice = if released {
-                            Choice::Released
+                    .map(|(i, (done, weight))| {
+                        let choice = if done {
+                            Choice::Done
                         } else {
-                            Choice::NotReleased
+                            Choice::NotDone
                         };
                         vote(i as u8, choice, weight)
                     })
@@ -138,12 +138,12 @@ mod tests {
         fn verdict_equals_recount(vs in votes(), ps in params()) {
             let yes: u128 = vs
                 .iter()
-                .filter(|v| v.choice == Choice::Released)
+                .filter(|v| v.choice == Choice::Done)
                 .map(|v| v.weight)
                 .sum();
             let no: u128 = vs
                 .iter()
-                .filter(|v| v.choice == Choice::NotReleased)
+                .filter(|v| v.choice == Choice::NotDone)
                 .map(|v| v.weight)
                 .sum();
             let turnout = yes + no;
@@ -184,8 +184,8 @@ mod tests {
     #[test]
     fn tie_refunds() {
         let vs = [
-            vote(0, Choice::Released, 500_000),
-            vote(1, Choice::NotReleased, 500_000),
+            vote(0, Choice::Done, 500_000),
+            vote(1, Choice::NotDone, 500_000),
         ];
         assert_eq!(verdict(&vs, &majority()), Outcome::Refund);
     }
@@ -193,8 +193,8 @@ mod tests {
     #[test]
     fn strict_majority_settles_at_quorum() {
         let vs = [
-            vote(0, Choice::Released, 500_001),
-            vote(1, Choice::NotReleased, 500_000),
+            vote(0, Choice::Done, 500_001),
+            vote(1, Choice::NotDone, 500_000),
         ];
         assert_eq!(verdict(&vs, &majority()), Outcome::Settle);
     }
@@ -204,8 +204,8 @@ mod tests {
         // 60k + 50k = 110k turnout passes a 100k quorum even though neither
         // side alone reaches it; the split then decides.
         let vs = [
-            vote(0, Choice::Released, 60_000),
-            vote(1, Choice::NotReleased, 50_000),
+            vote(0, Choice::Done, 60_000),
+            vote(1, Choice::NotDone, 50_000),
         ];
         assert_eq!(verdict(&vs, &majority()), Outcome::Settle);
     }
@@ -217,13 +217,13 @@ mod tests {
             quorum_weight: 100_000,
         };
         let just_under = [
-            vote(0, Choice::Released, 666_600),
-            vote(1, Choice::NotReleased, 333_400),
+            vote(0, Choice::Done, 666_600),
+            vote(1, Choice::NotDone, 333_400),
         ];
         assert_eq!(verdict(&just_under, &ps), Outcome::Refund);
         let just_over = [
-            vote(0, Choice::Released, 666_700),
-            vote(1, Choice::NotReleased, 333_300),
+            vote(0, Choice::Done, 666_700),
+            vote(1, Choice::NotDone, 333_300),
         ];
         assert_eq!(verdict(&just_over, &ps), Outcome::Settle);
     }
@@ -233,12 +233,12 @@ mod tests {
     #[test]
     fn overflow_refunds() {
         let sum_overflow = [
-            vote(0, Choice::Released, u128::MAX),
-            vote(1, Choice::Released, 1),
+            vote(0, Choice::Done, u128::MAX),
+            vote(1, Choice::Done, 1),
         ];
         assert_eq!(verdict(&sum_overflow, &majority()), Outcome::Refund);
         // A single absurd weight overflows the yes*SCALE multiply.
-        let mul_overflow = [vote(0, Choice::Released, u128::MAX / 2)];
+        let mul_overflow = [vote(0, Choice::Done, u128::MAX / 2)];
         assert_eq!(verdict(&mul_overflow, &majority()), Outcome::Refund);
     }
 }

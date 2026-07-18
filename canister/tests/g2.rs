@@ -9,14 +9,14 @@ mod common;
 
 use candid::Encode;
 use common::*;
-use conditional_funding::api::{CreateArg, ReleasedArg};
+use conditional_funding::api::{CreateArg, ReadyArg};
 use conditional_funding::auth;
 use conditional_funding_logic as logic;
 use serde_bytes::ByteBuf;
 
 #[test]
 #[ignore = "needs pocket-ic; run scripts/test-canister.sh"]
-fn create_released_and_certificates() {
+fn create_ready_and_certificates() {
     let (pic, canister) = setup();
     let recipient = wallet(1);
 
@@ -33,15 +33,15 @@ fn create_released_and_certificates() {
     assert_eq!(record.resolver.len(), 32, "derived resolver is a pubkey");
     verify_certified_collection(&pic, canister, &collection);
 
-    released(&pic, canister, &created.collection_id, &recipient).unwrap();
+    ready(&pic, canister, &created.collection_id, &recipient).unwrap();
     let collection = fetch_collection(&pic, canister, &created.collection_id);
     assert!(matches!(
         collection_state(&collection).state,
         conditional_funding::StateView::Voting { .. }
     ));
     verify_certified_collection(&pic, canister, &collection);
-    // Replay of the same released changes nothing and reports the state.
-    let error = released(&pic, canister, &created.collection_id, &recipient).unwrap_err();
+    // Replay of the same ready changes nothing and reports the state.
+    let error = ready(&pic, canister, &created.collection_id, &recipient).unwrap_err();
     assert_eq!(error, "invalid transition");
 
     let (ids,): (Vec<ByteBuf>,) = query(
@@ -143,7 +143,7 @@ fn foreign_signatures_are_rejected() {
     let b = create_collection(&pic, canister, &recipient, 2, DURATION).unwrap();
 
     // A stranger's key is not the recipient.
-    let error = released(&pic, canister, &a.collection_id, &stranger).unwrap_err();
+    let error = ready(&pic, canister, &a.collection_id, &stranger).unwrap_err();
     assert_eq!(error, "bad signature");
 
     // A signature for collection B does not release collection A.
@@ -151,15 +151,15 @@ fn foreign_signatures_are_rejected() {
         CHAIN,
         &canister.to_text(),
         &b.collection_id,
-        &auth::Action::Released,
+        &auth::Action::Ready,
     );
-    let arg = ReleasedArg {
+    let arg = ReadyArg {
         chain: CHAIN.to_string(),
         collection_id: ByteBuf::from(a.collection_id.clone()),
         signature: ByteBuf::from(sign(&recipient, message.as_bytes())),
     };
     let (result,): (Result<(), String>,) =
-        update(&pic, canister, "released", Encode!(&arg).unwrap());
+        update(&pic, canister, "ready", Encode!(&arg).unwrap());
     assert_eq!(result.unwrap_err(), "bad signature");
 
     // A create signature does not release.
@@ -172,13 +172,13 @@ fn foreign_signatures_are_rejected() {
             duration: DURATION,
         },
     );
-    let arg = ReleasedArg {
+    let arg = ReadyArg {
         chain: CHAIN.to_string(),
         collection_id: ByteBuf::from(a.collection_id.clone()),
         signature: ByteBuf::from(sign(&recipient, message.as_bytes())),
     };
     let (result,): (Result<(), String>,) =
-        update(&pic, canister, "released", Encode!(&arg).unwrap());
+        update(&pic, canister, "ready", Encode!(&arg).unwrap());
     assert_eq!(result.unwrap_err(), "bad signature");
 
     // The state never moved.
@@ -197,7 +197,7 @@ fn time_expires_collections_with_and_without_the_timer() {
 
     // Collection A dies by the global timer alone.
     let a = create_collection(&pic, canister, &recipient, 1, DURATION).unwrap();
-    // Collection B dies inside the rejected released (time first).
+    // Collection B dies inside the rejected ready (time first).
     let b = create_collection(&pic, canister, &recipient, 2, DURATION).unwrap();
 
     pic.advance_time(std::time::Duration::from_secs(DURATION + 90));
@@ -212,7 +212,7 @@ fn time_expires_collections_with_and_without_the_timer() {
         }
     );
 
-    let error = released(&pic, canister, &b.collection_id, &recipient).unwrap_err();
+    let error = ready(&pic, canister, &b.collection_id, &recipient).unwrap_err();
     assert_eq!(error, "invalid transition");
     let collection = fetch_collection(&pic, canister, &b.collection_id);
     assert_eq!(
@@ -230,7 +230,7 @@ fn empty_voting_refunds_by_timer() {
     let recipient = wallet(1);
 
     let created = create_collection(&pic, canister, &recipient, 1, DURATION).unwrap();
-    released(&pic, canister, &created.collection_id, &recipient).unwrap();
+    ready(&pic, canister, &created.collection_id, &recipient).unwrap();
 
     pic.advance_time(std::time::Duration::from_secs(VOTING_PERIOD + 90));
     pic.tick();
@@ -251,14 +251,14 @@ fn upgrade_preserves_state_and_rebuilds_timers() {
     let (pic, canister) = setup();
     let recipient = wallet(1);
 
-    // Three collections in three states: A stays FUNDING and is released
+    // Three collections in three states: A stays FUNDING and goes ready
     // after the upgrade; B sits in VOTING and must be tallied by a timer
     // whose due index only exists if post_upgrade rebuilt it; C stays
     // FUNDING and must expire the same way.
     let a = create_collection(&pic, canister, &recipient, 1, DURATION).unwrap();
     let b = create_collection(&pic, canister, &recipient, 2, DURATION).unwrap();
     let c = create_collection(&pic, canister, &recipient, 3, DURATION).unwrap();
-    released(&pic, canister, &b.collection_id, &recipient).unwrap();
+    ready(&pic, canister, &b.collection_id, &recipient).unwrap();
 
     let before_a = fetch_collection(&pic, canister, &a.collection_id).data;
     let before_b = fetch_collection(&pic, canister, &b.collection_id).data;
@@ -280,7 +280,7 @@ fn upgrade_preserves_state_and_rebuilds_timers() {
     }
 
     // The machine keeps moving: a pre-upgrade collection accepts actions.
-    released(&pic, canister, &a.collection_id, &recipient).unwrap();
+    ready(&pic, canister, &a.collection_id, &recipient).unwrap();
 
     // And the rebuilt due index still fires: B tallies (empty vote →
     // refund), C expires, A tallies after its own voting window.
@@ -363,7 +363,7 @@ fn operator_refund_refunds_and_attributes() {
 
     // VOTING is open to the operator too.
     let voting = create_collection(&pic, canister, &recipient, 2, DURATION).unwrap();
-    released(&pic, canister, &voting.collection_id, &recipient).unwrap();
+    ready(&pic, canister, &voting.collection_id, &recipient).unwrap();
     operator_refund(&pic, canister, &voting.collection_id, &operator()).unwrap();
     let record = collection_state(&fetch_collection(&pic, canister, &voting.collection_id));
     assert_eq!(
@@ -419,9 +419,9 @@ fn recipient_cancel_refunds_early_but_not_from_voting() {
     let error = recipient_cancel(&pic, canister, &created.collection_id, &recipient).unwrap_err();
     assert_eq!(error, "invalid transition");
 
-    // "released" hands the work to the vote and closes this door.
+    // "ready" hands the work to the vote and closes this door.
     let voting = create_collection(&pic, canister, &recipient, 2, DURATION).unwrap();
-    released(&pic, canister, &voting.collection_id, &recipient).unwrap();
+    ready(&pic, canister, &voting.collection_id, &recipient).unwrap();
     let error = recipient_cancel(&pic, canister, &voting.collection_id, &recipient).unwrap_err();
     assert_eq!(error, "invalid transition");
     assert!(matches!(

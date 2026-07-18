@@ -50,8 +50,8 @@ fn cast_vote(
     choice: ChoiceView,
 ) -> Result<(), String> {
     let signed_choice = match choice {
-        ChoiceView::Released => auth::Choice::Released,
-        ChoiceView::NotReleased => auth::Choice::NotReleased,
+        ChoiceView::Done => auth::Choice::Done,
+        ChoiceView::NotDone => auth::Choice::NotDone,
     };
     let message = auth::collection_message(
         CHAIN,
@@ -82,13 +82,13 @@ fn settled_collection(
     let voter = wallet(9);
     seed_reputation(pic, index, &voter.address, &recipient.address, 5_000_000);
     let created = create_collection(pic, game, recipient, recipient_nonce, DURATION).unwrap();
-    released(pic, game, &created.collection_id, recipient).unwrap();
+    ready(pic, game, &created.collection_id, recipient).unwrap();
     cast_vote(
         pic,
         game,
         &created.collection_id,
         &voter,
-        ChoiceView::Released,
+        ChoiceView::Done,
     )
     .unwrap();
     pic.advance_time(std::time::Duration::from_secs(VOTING_PERIOD + 90));

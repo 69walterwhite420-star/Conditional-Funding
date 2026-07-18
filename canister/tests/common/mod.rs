@@ -6,7 +6,7 @@
 
 use candid::{Decode, Encode, Principal};
 use conditional_funding::api::{
-    CertifiedCollection, CreateArg, KmCancelArg, OperatorRefundArg, ReleasedArg,
+    CertifiedCollection, CreateArg, RecipientCancelArg, OperatorRefundArg, ReadyArg,
 };
 use conditional_funding::{CollectionRecord, auth, collection_key};
 use ic_certification::{Certificate, HashTree, LookupResult};
@@ -186,7 +186,7 @@ pub fn create_collection(
     })
 }
 
-pub fn released(
+pub fn ready(
     pic: &PocketIc,
     canister: Principal,
     collection_id: &[u8],
@@ -196,15 +196,15 @@ pub fn released(
         CHAIN,
         &canister.to_text(),
         collection_id,
-        &auth::Action::Released,
+        &auth::Action::Ready,
     );
-    let arg = ReleasedArg {
+    let arg = ReadyArg {
         chain: CHAIN.to_string(),
         collection_id: ByteBuf::from(collection_id.to_vec()),
         signature: ByteBuf::from(sign(signer, message.as_bytes())),
     };
     let (result,): (Result<(), String>,) =
-        update(pic, canister, "released", Encode!(&arg).unwrap());
+        update(pic, canister, "ready", Encode!(&arg).unwrap());
     result
 }
 
@@ -218,9 +218,9 @@ pub fn recipient_cancel(
         CHAIN,
         &canister.to_text(),
         collection_id,
-        &auth::Action::KmCancel,
+        &auth::Action::RecipientCancel,
     );
-    let arg = KmCancelArg {
+    let arg = RecipientCancelArg {
         chain: CHAIN.to_string(),
         collection_id: ByteBuf::from(collection_id.to_vec()),
         signature: ByteBuf::from(sign(signer, message.as_bytes())),

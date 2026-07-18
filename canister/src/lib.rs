@@ -116,10 +116,10 @@ pub enum OutcomeView {
 
 #[derive(CandidType, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChoiceView {
-    #[serde(rename = "released")]
-    Released,
-    #[serde(rename = "not_released")]
-    NotReleased,
+    #[serde(rename = "done")]
+    Done,
+    #[serde(rename = "not_done")]
+    NotDone,
 }
 
 #[derive(CandidType, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -204,8 +204,8 @@ impl CollectionRecord {
                 .map(|vote| logic::Vote {
                     voter: logic::Voter(vote.voter.to_vec()),
                     choice: match vote.choice {
-                        ChoiceView::Released => logic::Choice::Released,
-                        ChoiceView::NotReleased => logic::Choice::NotReleased,
+                        ChoiceView::Done => logic::Choice::Done,
+                        ChoiceView::NotDone => logic::Choice::NotDone,
                     },
                     weight: vote.weight,
                 })
@@ -221,8 +221,8 @@ impl CollectionRecord {
             .map(|vote| VoteView {
                 voter: serde_bytes::ByteBuf::from(vote.voter.0.clone()),
                 choice: match vote.choice {
-                    logic::Choice::Released => ChoiceView::Released,
-                    logic::Choice::NotReleased => ChoiceView::NotReleased,
+                    logic::Choice::Done => ChoiceView::Done,
+                    logic::Choice::NotDone => ChoiceView::NotDone,
                 },
                 weight: vote.weight,
             })

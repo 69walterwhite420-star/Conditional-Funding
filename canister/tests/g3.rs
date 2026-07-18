@@ -16,7 +16,7 @@ use serde_bytes::ByteBuf;
 /// Creates a collection and releases it: a collection sitting in VOTING.
 fn collection_in_voting(pic: &PocketIc, game: Principal, recipient: &Wallet, recipient_nonce: u64) -> Vec<u8> {
     let created = create_collection(pic, game, recipient, recipient_nonce, DURATION).unwrap();
-    released(pic, game, &created.collection_id, recipient).unwrap();
+    ready(pic, game, &created.collection_id, recipient).unwrap();
     created.collection_id
 }
 
@@ -28,8 +28,8 @@ fn cast_vote(
     choice: ChoiceView,
 ) -> Result<(), String> {
     let signed_choice = match choice {
-        ChoiceView::Released => auth::Choice::Released,
-        ChoiceView::NotReleased => auth::Choice::NotReleased,
+        ChoiceView::Done => auth::Choice::Done,
+        ChoiceView::NotDone => auth::Choice::NotDone,
     };
     let message = auth::collection_message(
         CHAIN,
@@ -63,18 +63,18 @@ fn vote_weight_comes_from_the_book() {
     seed_reputation(&pic, index, &rich.address, &recipient.address, 5_000_000);
     let collection_id = collection_in_voting(&pic, game, &recipient, 1);
 
-    cast_vote(&pic, game, &collection_id, &rich, ChoiceView::Released).unwrap();
+    cast_vote(&pic, game, &collection_id, &rich, ChoiceView::Done).unwrap();
     let record = collection_state(&fetch_collection(&pic, game, &collection_id));
     assert_eq!(record.votes.len(), 1);
     assert_eq!(record.votes[0].voter.as_slice(), rich.address.as_slice());
     assert_eq!(record.votes[0].weight, 5_000_000);
 
     // No reputation with this recipient — below the threshold.
-    let error = cast_vote(&pic, game, &collection_id, &poor, ChoiceView::Released).unwrap_err();
+    let error = cast_vote(&pic, game, &collection_id, &poor, ChoiceView::Done).unwrap_err();
     assert_eq!(error, "vote weight below threshold");
 
     // One address, one vote, forever.
-    let error = cast_vote(&pic, game, &collection_id, &rich, ChoiceView::NotReleased).unwrap_err();
+    let error = cast_vote(&pic, game, &collection_id, &rich, ChoiceView::NotDone).unwrap_err();
     assert_eq!(error, "duplicate voter");
     let record = collection_state(&fetch_collection(&pic, game, &collection_id));
     assert_eq!(record.votes.len(), 1);
@@ -94,15 +94,15 @@ fn majority_settles_and_the_record_freezes() {
     seed_reputation(&pic, index, &c.address, &recipient.address, 5_900_000);
 
     let collection_id = collection_in_voting(&pic, game, &recipient, 1);
-    cast_vote(&pic, game, &collection_id, &a, ChoiceView::Released).unwrap();
-    cast_vote(&pic, game, &collection_id, &b, ChoiceView::Released).unwrap();
-    cast_vote(&pic, game, &collection_id, &c, ChoiceView::NotReleased).unwrap();
+    cast_vote(&pic, game, &collection_id, &a, ChoiceView::Done).unwrap();
+    cast_vote(&pic, game, &collection_id, &b, ChoiceView::Done).unwrap();
+    cast_vote(&pic, game, &collection_id, &c, ChoiceView::NotDone).unwrap();
 
     pic.advance_time(std::time::Duration::from_secs(VOTING_PERIOD + 90));
     pic.tick();
     pic.tick();
 
-    // 6.0M released > 5.9M not released at full quorum: settle.
+    // 6.0M done > 5.9M not done at full quorum: settle.
     let collection = fetch_collection(&pic, game, &collection_id);
     let record = collection_state(&collection);
     assert_eq!(
@@ -125,7 +125,7 @@ fn majority_settles_and_the_record_freezes() {
     // Late votes bounce off the decided collection.
     let late = wallet(6);
     seed_reputation(&pic, index, &late.address, &recipient.address, 9_000_000);
-    let error = cast_vote(&pic, game, &collection_id, &late, ChoiceView::NotReleased).unwrap_err();
+    let error = cast_vote(&pic, game, &collection_id, &late, ChoiceView::NotDone).unwrap_err();
     assert_eq!(error, "invalid transition");
 }
 
@@ -145,12 +145,12 @@ fn tie_and_missed_quorum_refund() {
 
     // Tie: equal weight on both sides refunds.
     let tie = collection_in_voting(&pic, game, &recipient, 1);
-    cast_vote(&pic, game, &tie, &a, ChoiceView::Released).unwrap();
-    cast_vote(&pic, game, &tie, &b, ChoiceView::NotReleased).unwrap();
+    cast_vote(&pic, game, &tie, &a, ChoiceView::Done).unwrap();
+    cast_vote(&pic, game, &tie, &b, ChoiceView::NotDone).unwrap();
 
     // Missed quorum: a lone 120k "yes" is unanimous but below the bar.
     let quorumless = collection_in_voting(&pic, game, &recipient, 2);
-    cast_vote(&pic, game, &quorumless, &lone, ChoiceView::Released).unwrap();
+    cast_vote(&pic, game, &quorumless, &lone, ChoiceView::Done).unwrap();
 
     pic.advance_time(std::time::Duration::from_secs(VOTING_PERIOD + 90));
     pic.tick();
@@ -181,7 +181,7 @@ fn votes_outside_the_voting_window_are_rejected() {
         game,
         &created.collection_id,
         &voter,
-        ChoiceView::Released,
+        ChoiceView::Done,
     )
     .unwrap_err();
     assert_eq!(error, "invalid transition");
@@ -199,7 +199,7 @@ fn unconfigured_book_fails_votes_cleanly() {
     let voter = wallet(3);
 
     let collection_id = collection_in_voting(&pic, game, &recipient, 1);
-    let error = cast_vote(&pic, game, &collection_id, &voter, ChoiceView::Released).unwrap_err();
+    let error = cast_vote(&pic, game, &collection_id, &voter, ChoiceView::Done).unwrap_err();
     assert_eq!(error, "crown-index principal is not configured");
     let record = collection_state(&fetch_collection(&pic, game, &collection_id));
     assert!(record.votes.is_empty());

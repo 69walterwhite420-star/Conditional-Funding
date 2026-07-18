@@ -12,8 +12,8 @@ pub struct Voter(pub Vec<u8>);
 /// What the voter asserts about the recipient's release claim.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Choice {
-    Released,
-    NotReleased,
+    Done,
+    NotDone,
 }
 
 /// One recorded vote. `weight` is book[(chain, voter, recipient)] at the moment

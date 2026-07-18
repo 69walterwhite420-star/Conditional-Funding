@@ -4,7 +4,7 @@
 //! Usage:
 //!   participant collection-id <canister-principal> <recipient_hex> <recipient_nonce>
 //!   participant collection-message <chain> <canister-principal> <collection_id_hex> <action> [args]
-//!       action: create <goal> <duration> | released | vote <released|not_released>
+//!       action: create <goal> <duration> | ready | vote <done|not_done>
 //!   participant sol-sign <keypair.json> <message-file>
 //!   participant sol-address <keypair.json>
 
@@ -54,10 +54,10 @@ fn main() {
                     goal: args[6].parse().expect("goal"),
                     duration: args[7].parse().expect("duration"),
                 },
-                "released" => Action::Released,
+                "ready" => Action::Ready,
                 "vote" => Action::Vote(match args[6].as_str() {
-                    "released" => Choice::Released,
-                    "not_released" => Choice::NotReleased,
+                    "done" => Choice::Done,
+                    "not_done" => Choice::NotDone,
                     other => panic!("unknown choice {other}"),
                 }),
                 other => panic!("unknown action {other}"),
