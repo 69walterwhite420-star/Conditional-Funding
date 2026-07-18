@@ -544,7 +544,7 @@ mod tests {
     }
 
     #[test]
-    fn collection_id_rejects_wrong_km_length() {
+    fn collection_id_rejects_wrong_recipient_length() {
         assert_eq!(
             derive_collection_id(&[0x01; 10], &[0x22; 31], 7),
             Err(AuthError::BadFieldLength)

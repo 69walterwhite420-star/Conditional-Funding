@@ -285,7 +285,7 @@ fn due_of(record: &CollectionRecord) -> Option<u64> {
     }
 }
 
-pub(crate) fn collections_of_km(chain: &str, recipient: &[u8]) -> Vec<Vec<u8>> {
+pub(crate) fn collections_of_recipient(chain: &str, recipient: &[u8]) -> Vec<Vec<u8>> {
     COLLECTIONS.with_borrow(|collections| {
         collections
             .iter()

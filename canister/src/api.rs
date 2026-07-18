@@ -396,7 +396,7 @@ fn get_collection(chain: String, collection_id: ByteBuf) -> Option<CertifiedColl
 
 #[ic_cdk::query]
 fn list_collections(chain: String, recipient: ByteBuf) -> Vec<ByteBuf> {
-    crate::collections_of_km(&chain, &recipient)
+    crate::collections_of_recipient(&chain, &recipient)
         .into_iter()
         .map(ByteBuf::from)
         .collect()
