@@ -83,14 +83,7 @@ fn settled_collection(
     seed_reputation(pic, index, &voter.address, &recipient.address, 5_000_000);
     let created = create_collection(pic, game, recipient, recipient_nonce, DURATION).unwrap();
     ready(pic, game, &created.collection_id, recipient).unwrap();
-    cast_vote(
-        pic,
-        game,
-        &created.collection_id,
-        &voter,
-        ChoiceView::Done,
-    )
-    .unwrap();
+    cast_vote(pic, game, &created.collection_id, &voter, ChoiceView::Done).unwrap();
     pic.advance_time(std::time::Duration::from_secs(VOTING_PERIOD + 90));
     pic.tick();
     pic.tick();

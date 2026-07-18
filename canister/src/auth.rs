@@ -159,7 +159,9 @@ pub fn derive_collection_id(
     recipient: &[u8],
     recipient_nonce: u64,
 ) -> Result<[u8; 32], AuthError> {
-    let recipient: [u8; 32] = recipient.try_into().map_err(|_| AuthError::BadFieldLength)?;
+    let recipient: [u8; 32] = recipient
+        .try_into()
+        .map_err(|_| AuthError::BadFieldLength)?;
     let len: u8 = canister_id
         .len()
         .try_into()
@@ -188,7 +190,9 @@ pub fn derive_escrow(
     nonce: u64,
 ) -> Result<Vec<u8>, AuthError> {
     let donor: [u8; 32] = donor.try_into().map_err(|_| AuthError::BadFieldLength)?;
-    let recipient: [u8; 32] = recipient.try_into().map_err(|_| AuthError::BadFieldLength)?;
+    let recipient: [u8; 32] = recipient
+        .try_into()
+        .map_err(|_| AuthError::BadFieldLength)?;
     let resolver: [u8; 32] = resolver.try_into().map_err(|_| AuthError::BadFieldLength)?;
     // The on-chain program takes deadline as i64; out-of-range is caught here.
     let deadline = i64::try_from(deadline).map_err(|_| AuthError::DeadlineOverflow)?;
@@ -346,7 +350,12 @@ mod tests {
     #[test]
     fn recipient_cancel_message_is_pinned() {
         assert_eq!(
-            collection_message("solana-devnet", CANISTER, &COLLECTION, &Action::RecipientCancel),
+            collection_message(
+                "solana-devnet",
+                CANISTER,
+                &COLLECTION,
+                &Action::RecipientCancel
+            ),
             format!(
                 "crown:conditional-funding:v1\n\
                  action: cancel\n\
@@ -402,10 +411,7 @@ mod tests {
 
     #[test]
     fn vote_message_is_pinned() {
-        for (choice, word) in [
-            (Choice::Done, "done"),
-            (Choice::NotDone, "not_done"),
-        ] {
+        for (choice, word) in [(Choice::Done, "done"), (Choice::NotDone, "not_done")] {
             assert_eq!(
                 collection_message(
                     "solana-devnet",
@@ -431,7 +437,12 @@ mod tests {
     fn every_message_is_printable_ascii() {
         let messages = [
             collection_message("solana-devnet", CANISTER, &COLLECTION, &Action::Ready),
-            collection_message("solana-devnet", CANISTER, &COLLECTION, &Action::RecipientCancel),
+            collection_message(
+                "solana-devnet",
+                CANISTER,
+                &COLLECTION,
+                &Action::RecipientCancel,
+            ),
             collection_message(
                 "solana-devnet",
                 CANISTER,
@@ -475,7 +486,12 @@ mod tests {
     fn distinct_messages_render_distinctly() {
         let messages = [
             collection_message("solana-devnet", CANISTER, &COLLECTION, &Action::Ready),
-            collection_message("solana-devnet", CANISTER, &COLLECTION, &Action::RecipientCancel),
+            collection_message(
+                "solana-devnet",
+                CANISTER,
+                &COLLECTION,
+                &Action::RecipientCancel,
+            ),
             collection_message(
                 "solana-devnet",
                 CANISTER,
@@ -642,8 +658,16 @@ mod tests {
         let donor = [0x11; 32];
         let recipient = [0x22; 32];
         let resolver = [0x33; 32];
-        let escrow =
-            derive_escrow(&spec(), &donor, &recipient, 1_000_000, 1_900_000_000, &resolver, 7).unwrap();
+        let escrow = derive_escrow(
+            &spec(),
+            &donor,
+            &recipient,
+            1_000_000,
+            1_900_000_000,
+            &resolver,
+            7,
+        )
+        .unwrap();
 
         let mut hasher = Sha256::new();
         hasher.update(donor);

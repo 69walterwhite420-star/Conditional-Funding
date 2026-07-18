@@ -65,8 +65,9 @@ pub struct CreateArg {
 #[ic_cdk::update]
 async fn create_collection(arg: CreateArg) -> Result<ByteBuf, String> {
     auth::spec_of(&arg.chain).map_err(|e| e.text().to_string())?;
-    let collection_id = auth::derive_collection_id(&canister_id(), &arg.recipient, arg.recipient_nonce)
-        .map_err(|e| e.text().to_string())?;
+    let collection_id =
+        auth::derive_collection_id(&canister_id(), &arg.recipient, arg.recipient_nonce)
+            .map_err(|e| e.text().to_string())?;
     let key = crate::collection_key(&arg.chain, &collection_id);
     if crate::collection_exists(&key) {
         return Err("collection already exists".to_string());
@@ -144,14 +145,13 @@ fn ready(arg: ReadyArg) -> Result<(), String> {
     auth::verify_wallet_signature(message.as_bytes(), &arg.signature, &record.recipient)
         .map_err(|e| e.text().to_string())?;
 
+    let before = record.clone();
     let mut collection = record.to_logic();
-    let result = logic::step(
-        &mut collection,
-        logic::Action::Ready,
-        crate::now_seconds(),
-    );
+    let result = logic::step(&mut collection, logic::Action::Ready, crate::now_seconds());
     record.absorb(&collection);
-    crate::save_collection(&record);
+    if record != before {
+        crate::save_collection(&record);
+    }
     result.map_err(step_error_text)
 }
 
@@ -180,6 +180,7 @@ fn recipient_cancel(arg: RecipientCancelArg) -> Result<(), String> {
     auth::verify_wallet_signature(message.as_bytes(), &arg.signature, &record.recipient)
         .map_err(|e| e.text().to_string())?;
 
+    let before = record.clone();
     let mut collection = record.to_logic();
     let result = logic::step(
         &mut collection,
@@ -187,7 +188,9 @@ fn recipient_cancel(arg: RecipientCancelArg) -> Result<(), String> {
         crate::now_seconds(),
     );
     record.absorb(&collection);
-    crate::save_collection(&record);
+    if record != before {
+        crate::save_collection(&record);
+    }
     result.map_err(step_error_text)
 }
 
@@ -220,13 +223,16 @@ fn operator_refund(arg: OperatorRefundArg) -> Result<(), String> {
         .map_err(|e| e.text().to_string())?;
 
     let now = crate::now_seconds();
+    let before = record.clone();
     let mut collection = record.to_logic();
     let result = logic::step(&mut collection, logic::Action::OperatorRefund, now);
     record.absorb(&collection);
     if result.is_ok() {
         record.operator_refunded_at = Some(now);
     }
-    crate::save_collection(&record);
+    if record != before {
+        crate::save_collection(&record);
+    }
     result.map_err(step_error_text)
 }
 
@@ -338,7 +344,21 @@ pub struct SignedVerdict {
 async fn request_signature(arg: RequestSignatureArg) -> Result<SignedVerdict, String> {
     let spec = auth::spec_of(&arg.chain).map_err(|e| e.text().to_string())?;
     let key = crate::collection_key(&arg.chain, &arg.collection_id);
-    let record = crate::load_collection(&key).ok_or_else(|| "unknown collection".to_string())?;
+    let mut record =
+        crate::load_collection(&key).ok_or_else(|| "unknown collection".to_string())?;
+
+    // Time first: a due tally must not wait for the global timer. Persist
+    // only a real transition — an unchanged tick must not cost a certified
+    // write.
+    let before = record.state.clone();
+    let mut collection = record.to_logic();
+    logic::step(&mut collection, logic::Action::Tick, crate::now_seconds())
+        .map_err(step_error_text)?;
+    record.absorb(&collection);
+    if record.state != before {
+        crate::save_collection(&record);
+    }
+    let record = record;
     let crate::StateView::Decided { outcome } = record.state else {
         return Err("collection not decided".to_string());
     };

@@ -48,7 +48,11 @@ fn create_ready_and_certificates() {
         &pic,
         canister,
         "list_collections",
-        Encode!(&CHAIN.to_string(), &ByteBuf::from(recipient.address.clone())).unwrap(),
+        Encode!(
+            &CHAIN.to_string(),
+            &ByteBuf::from(recipient.address.clone())
+        )
+        .unwrap(),
     );
     assert_eq!(ids, vec![ByteBuf::from(created.collection_id)]);
 
@@ -89,9 +93,11 @@ fn creation_validation_and_duplicates() {
     let error = create_collection(&pic, canister, &recipient, 1, DURATION).unwrap_err();
     assert_eq!(error, "collection already exists");
 
-    let error = create_collection(&pic, canister, &recipient, 2, logic::MIN_DURATION - 1).unwrap_err();
+    let error =
+        create_collection(&pic, canister, &recipient, 2, logic::MIN_DURATION - 1).unwrap_err();
     assert_eq!(error, "duration out of range");
-    let error = create_collection(&pic, canister, &recipient, 2, logic::MAX_DURATION + 1).unwrap_err();
+    let error =
+        create_collection(&pic, canister, &recipient, 2, logic::MAX_DURATION + 1).unwrap_err();
     assert_eq!(error, "duration out of range");
 }
 
@@ -103,7 +109,8 @@ fn foreign_signatures_are_rejected() {
     let stranger = wallet(3);
 
     // Creation signed by someone who is not the declared recipient.
-    let collection_id = auth::derive_collection_id(canister.as_slice(), &recipient.address, 1).unwrap();
+    let collection_id =
+        auth::derive_collection_id(canister.as_slice(), &recipient.address, 1).unwrap();
     let message = auth::collection_message(
         CHAIN,
         &canister.to_text(),
@@ -158,8 +165,7 @@ fn foreign_signatures_are_rejected() {
         collection_id: ByteBuf::from(a.collection_id.clone()),
         signature: ByteBuf::from(sign(&recipient, message.as_bytes())),
     };
-    let (result,): (Result<(), String>,) =
-        update(&pic, canister, "ready", Encode!(&arg).unwrap());
+    let (result,): (Result<(), String>,) = update(&pic, canister, "ready", Encode!(&arg).unwrap());
     assert_eq!(result.unwrap_err(), "bad signature");
 
     // A create signature does not release.
@@ -177,8 +183,7 @@ fn foreign_signatures_are_rejected() {
         collection_id: ByteBuf::from(a.collection_id.clone()),
         signature: ByteBuf::from(sign(&recipient, message.as_bytes())),
     };
-    let (result,): (Result<(), String>,) =
-        update(&pic, canister, "ready", Encode!(&arg).unwrap());
+    let (result,): (Result<(), String>,) = update(&pic, canister, "ready", Encode!(&arg).unwrap());
     assert_eq!(result.unwrap_err(), "bad signature");
 
     // The state never moved.

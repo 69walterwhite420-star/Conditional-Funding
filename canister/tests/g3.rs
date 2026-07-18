@@ -14,7 +14,12 @@ use pocket_ic::PocketIc;
 use serde_bytes::ByteBuf;
 
 /// Creates a collection and releases it: a collection sitting in VOTING.
-fn collection_in_voting(pic: &PocketIc, game: Principal, recipient: &Wallet, recipient_nonce: u64) -> Vec<u8> {
+fn collection_in_voting(
+    pic: &PocketIc,
+    game: Principal,
+    recipient: &Wallet,
+    recipient_nonce: u64,
+) -> Vec<u8> {
     let created = create_collection(pic, game, recipient, recipient_nonce, DURATION).unwrap();
     ready(pic, game, &created.collection_id, recipient).unwrap();
     created.collection_id
@@ -176,14 +181,8 @@ fn votes_outside_the_voting_window_are_rejected() {
 
     // FUNDING: no voting yet.
     let created = create_collection(&pic, game, &recipient, 1, DURATION).unwrap();
-    let error = cast_vote(
-        &pic,
-        game,
-        &created.collection_id,
-        &voter,
-        ChoiceView::Done,
-    )
-    .unwrap_err();
+    let error =
+        cast_vote(&pic, game, &created.collection_id, &voter, ChoiceView::Done).unwrap_err();
     assert_eq!(error, "invalid transition");
     let record = collection_state(&fetch_collection(&pic, game, &created.collection_id));
     assert!(record.votes.is_empty());

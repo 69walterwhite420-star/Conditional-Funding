@@ -6,7 +6,7 @@
 
 use candid::{Decode, Encode, Principal};
 use conditional_funding::api::{
-    CertifiedCollection, CreateArg, RecipientCancelArg, OperatorRefundArg, ReadyArg,
+    CertifiedCollection, CreateArg, OperatorRefundArg, ReadyArg, RecipientCancelArg,
 };
 use conditional_funding::{CollectionRecord, auth, collection_key};
 use ic_certification::{Certificate, HashTree, LookupResult};
@@ -58,7 +58,12 @@ pub fn setup() -> (PocketIc, Principal) {
         crown_index: None,
         operator_wallet: Some(ByteBuf::from(operator().address)),
     };
-    pic.install_canister(canister, game_wasm(), Encode!(&Some(overrides)).unwrap(), None);
+    pic.install_canister(
+        canister,
+        game_wasm(),
+        Encode!(&Some(overrides)).unwrap(),
+        None,
+    );
     (pic, canister)
 }
 
@@ -83,7 +88,13 @@ pub fn setup_with_index() -> (PocketIc, Principal, Principal) {
     (pic, game, index)
 }
 
-pub fn seed_reputation(pic: &PocketIc, index: Principal, wallet: &[u8], recipient: &[u8], value: u128) {
+pub fn seed_reputation(
+    pic: &PocketIc,
+    index: Principal,
+    wallet: &[u8],
+    recipient: &[u8],
+    value: u128,
+) {
     let arg = Encode!(
         &CHAIN.to_string(),
         &ByteBuf::from(wallet.to_vec()),
@@ -158,7 +169,8 @@ pub fn create_collection(
     duration: u64,
 ) -> Result<Created, String> {
     let collection_id =
-        auth::derive_collection_id(canister.as_slice(), &recipient.address, recipient_nonce).unwrap();
+        auth::derive_collection_id(canister.as_slice(), &recipient.address, recipient_nonce)
+            .unwrap();
     let message = auth::collection_message(
         CHAIN,
         &canister.to_text(),
@@ -203,8 +215,7 @@ pub fn ready(
         collection_id: ByteBuf::from(collection_id.to_vec()),
         signature: ByteBuf::from(sign(signer, message.as_bytes())),
     };
-    let (result,): (Result<(), String>,) =
-        update(pic, canister, "ready", Encode!(&arg).unwrap());
+    let (result,): (Result<(), String>,) = update(pic, canister, "ready", Encode!(&arg).unwrap());
     result
 }
 

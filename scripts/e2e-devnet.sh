@@ -320,12 +320,12 @@ if driver claim "$SOL_RPC_URL" "$SOL_DONOR_KEYPAIR" "$E2" 0 "$SIG_E1" "$R1" >/de
 fi
 
 echo "== claim(0) on both escrows: one verdict moves both, through the splitter"
-KM_BEFORE=$(driver balance "$SOL_RPC_URL" "$RECIPIENT")
+RECIPIENT_BEFORE=$(driver balance "$SOL_RPC_URL" "$RECIPIENT")
 driver claim "$SOL_RPC_URL" "$SOL_DONOR_KEYPAIR" "$E1" 0 "$SIG_E1" "$R1"
 driver claim "$SOL_RPC_URL" "$SOL_DONOR_KEYPAIR" "$E2" 0 "$SIG_E2" "$R1"
 E1_PAYOUT=$((E1_GROSS - E1_GROSS * FEE_BPS / 10000))
 E2_PAYOUT=$((E2_GROSS - E2_GROSS * FEE_BPS / 10000))
-EXPECTED=$((KM_BEFORE + E1_PAYOUT + E2_PAYOUT))
+EXPECTED=$((RECIPIENT_BEFORE + E1_PAYOUT + E2_PAYOUT))
 [ "$(driver balance "$SOL_RPC_URL" "$RECIPIENT")" = "$EXPECTED" ] || { echo "FAIL: recipient payout"; exit 1; }
 
 echo "== the book credits EACH donor separately"

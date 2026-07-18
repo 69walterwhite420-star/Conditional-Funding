@@ -190,7 +190,7 @@ choice: done
 **Подпись по требованию.** После того как вердикт коллекции финализирован, кто угодно зовёт update-метод `request_signature(collection_id, donor, gross, deadline, nonce)`. Канистра:
 
 1. проверяет, что коллекция существует и у неё есть финальный вердикт;
-2. собирает `salt = sha256(donor ‖ recipient ‖ gross_le ‖ deadline_le ‖ resolver(collection) ‖ nonce_le)` — побайтово кодировка формы `two-outcome` (factory-spec §2.2), `recipient` и `resolver` берутся из записи коллекции, не из аргументов;
+2. собирает `salt = sha256(donor ‖ recipient ‖ gross_le ‖ deadline_le ‖ resolver(collection) ‖ fee_bps_le ‖ fee_wallet ‖ nonce_le)` — побайтово кодировка формы `two-outcome` (factory-spec §2.2); `recipient` и `resolver` берутся из записи коллекции, прейскурант (`fee_bps`, `fee_wallet`) — из конфига игры, не из аргументов;
 3. выводит `escrow = PDA([b"escrow", salt], config.factory)` крейтом `crown-derive` — той же арифметикой, что индексатор ядра;
 4. подписывает `message = DOMAIN ‖ program_id ‖ escrow ‖ outcome` через `sign_with_schnorr(derivation_path = [collection_id])` и отдаёт `(escrow, outcome, подпись)`.
 
@@ -304,7 +304,7 @@ domain  = "crown:two-outcome:solana-devnet"  # входит в message верд�
 
 **Что подписывает канистра.** Единственный интерфейс игры с контрактом, побайтово, на каждый эскроу:
 
-`message = DOMAIN ‖ program_id ‖ escrow_i ‖ outcome`, где `DOMAIN = "crown:two-outcome:<id кластера>"`. Подпись Ed25519 (`sign_with_schnorr`, derivation path `[collection_id]`). `outcome` одинаков для всех эскроу коллекции. В транзакции `claim` подпись едет отдельной инструкцией `ed25519_program` непосредственно перед `claim`; транзакцию собирает отправитель из подписи, взятой в `request_signature`.
+`message = DOMAIN ‖ program_id ‖ escrow_i ‖ outcome`, где `DOMAIN = "crown:two-outcome:<id кластера>"`. Подпись Ed25519 (`sign_with_schnorr`, derivation path `[collection_id]`). `outcome` одинаков для всех эскроу коллекции. В транзакции `claim` подпись едет отдельной инструкцией `ed25519_program` непосредственно перед `claim`; транзакцию собирает тот, кто жмёт `claim`, из подписи, взятой в `request_signature`.
 
 `DOMAIN` обязателен: кластеры делят program id. Вердикт не переносится ни между кластерами, ни между эскроу, ни между исходами, ни — из-за дериватных ключей — между коллекциями.
 

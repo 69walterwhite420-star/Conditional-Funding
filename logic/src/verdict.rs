@@ -109,11 +109,7 @@ mod tests {
                     .into_iter()
                     .enumerate()
                     .map(|(i, (done, weight))| {
-                        let choice = if done {
-                            Choice::Done
-                        } else {
-                            Choice::NotDone
-                        };
+                        let choice = if done { Choice::Done } else { Choice::NotDone };
                         vote(i as u8, choice, weight)
                     })
                     .collect()
@@ -232,10 +228,7 @@ mod tests {
     // strands: a collection always finalizes.
     #[test]
     fn overflow_refunds() {
-        let sum_overflow = [
-            vote(0, Choice::Done, u128::MAX),
-            vote(1, Choice::Done, 1),
-        ];
+        let sum_overflow = [vote(0, Choice::Done, u128::MAX), vote(1, Choice::Done, 1)];
         assert_eq!(verdict(&sum_overflow, &majority()), Outcome::Refund);
         // A single absurd weight overflows the yes*SCALE multiply.
         let mul_overflow = [vote(0, Choice::Done, u128::MAX / 2)];

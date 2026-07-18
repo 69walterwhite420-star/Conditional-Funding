@@ -248,11 +248,7 @@ mod tests {
                     let action = match kind {
                         ActionKind::Ready => Action::Ready,
                         ActionKind::Vote => {
-                            let choice = if done {
-                                Choice::Done
-                            } else {
-                                Choice::NotDone
-                            };
+                            let choice = if done { Choice::Done } else { Choice::NotDone };
                             Action::Vote(vote(voter, choice, weight))
                         }
                         ActionKind::RecipientCancel => Action::RecipientCancel,
@@ -375,12 +371,7 @@ mod tests {
         // cannot flip the tallied settle.
         let mut c = collection();
         step(&mut c, Action::Ready, T0 + 1).unwrap();
-        step(
-            &mut c,
-            Action::Vote(vote(0, Choice::Done, 200_000)),
-            T0 + 2,
-        )
-        .unwrap();
+        step(&mut c, Action::Vote(vote(0, Choice::Done, 200_000)), T0 + 2).unwrap();
         let end = T0 + 1 + VOTING_PERIOD;
         assert_eq!(
             step(&mut c, Action::OperatorRefund, end),
@@ -440,12 +431,7 @@ mod tests {
     fn voting_tallies_at_period_end() {
         let mut c = collection();
         step(&mut c, Action::Ready, T0 + 1).unwrap();
-        step(
-            &mut c,
-            Action::Vote(vote(0, Choice::Done, 200_000)),
-            T0 + 2,
-        )
-        .unwrap();
+        step(&mut c, Action::Vote(vote(0, Choice::Done, 200_000)), T0 + 2).unwrap();
         step(&mut c, Action::Tick, T0 + 1 + VOTING_PERIOD).unwrap();
         assert_eq!(
             c.state,
@@ -489,12 +475,7 @@ mod tests {
     fn duplicate_voter_is_rejected_and_counts_once() {
         let mut c = collection();
         step(&mut c, Action::Ready, T0 + 1).unwrap();
-        step(
-            &mut c,
-            Action::Vote(vote(0, Choice::Done, 200_000)),
-            T0 + 2,
-        )
-        .unwrap();
+        step(&mut c, Action::Vote(vote(0, Choice::Done, 200_000)), T0 + 2).unwrap();
         assert_eq!(
             step(
                 &mut c,
