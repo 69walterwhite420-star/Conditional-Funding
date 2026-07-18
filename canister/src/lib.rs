@@ -1,4 +1,4 @@
-//! conditional-funding canister: collections, KM signatures, per-collection
+//! conditional-funding canister: collections, recipient signatures, per-collection
 //! derived resolver keys, certified state (docs/game-spec.md).
 //!
 //! The update surface is frozen by the .did allowlist lint. Authorization is
@@ -135,8 +135,8 @@ pub struct VoteView {
 pub struct CollectionRecord {
     pub chain: String,
     pub collection_id: serde_bytes::ByteBuf,
-    pub km: serde_bytes::ByteBuf,
-    pub km_nonce: u64,
+    pub recipient: serde_bytes::ByteBuf,
+    pub recipient_nonce: u64,
     /// Display value only: enters no transition, no check, no payout
     /// (game-spec §9).
     pub goal: u64,
@@ -285,12 +285,12 @@ fn due_of(record: &CollectionRecord) -> Option<u64> {
     }
 }
 
-pub(crate) fn collections_of_km(chain: &str, km: &[u8]) -> Vec<Vec<u8>> {
+pub(crate) fn collections_of_km(chain: &str, recipient: &[u8]) -> Vec<Vec<u8>> {
     COLLECTIONS.with_borrow(|collections| {
         collections
             .iter()
             .map(|entry| decode_collection(&entry.value()))
-            .filter(|record| record.chain == chain && record.km.as_slice() == km)
+            .filter(|record| record.chain == chain && record.recipient.as_slice() == recipient)
             .map(|record| record.collection_id.to_vec())
             .collect()
     })

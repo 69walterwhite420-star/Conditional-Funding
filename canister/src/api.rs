@@ -51,21 +51,21 @@ fn profile() -> logic::Profile {
 #[derive(CandidType, Deserialize)]
 pub struct CreateArg {
     pub chain: String,
-    pub km: ByteBuf,
-    pub km_nonce: u64,
+    pub recipient: ByteBuf,
+    pub recipient_nonce: u64,
     pub goal: u64,
     pub duration: u64,
     pub signature: ByteBuf,
 }
 
-/// Opens a collection: derives collection_id from (canister, km, km_nonce),
-/// checks the KM's signature over (collection_id, goal, duration), fetches
+/// Opens a collection: derives collection_id from (canister, recipient, recipient_nonce),
+/// checks the recipient's signature over (collection_id, goal, duration), fetches
 /// the collection's own resolver key at derivation path [collection_id] and
 /// births the machine in FUNDING (docs/game-spec.md §2, §4).
 #[ic_cdk::update]
 async fn create_collection(arg: CreateArg) -> Result<ByteBuf, String> {
     auth::spec_of(&arg.chain).map_err(|e| e.text().to_string())?;
-    let collection_id = auth::derive_collection_id(&canister_id(), &arg.km, arg.km_nonce)
+    let collection_id = auth::derive_collection_id(&canister_id(), &arg.recipient, arg.recipient_nonce)
         .map_err(|e| e.text().to_string())?;
     let key = crate::collection_key(&arg.chain, &collection_id);
     if crate::collection_exists(&key) {
@@ -81,7 +81,7 @@ async fn create_collection(arg: CreateArg) -> Result<ByteBuf, String> {
             duration: arg.duration,
         },
     );
-    auth::verify_wallet_signature(message.as_bytes(), &arg.signature, &arg.km)
+    auth::verify_wallet_signature(message.as_bytes(), &arg.signature, &arg.recipient)
         .map_err(|e| e.text().to_string())?;
 
     // Validate the handles before paying for the key derivation call; the
@@ -101,8 +101,8 @@ async fn create_collection(arg: CreateArg) -> Result<ByteBuf, String> {
     let mut record = crate::CollectionRecord {
         chain: arg.chain,
         collection_id: ByteBuf::from(collection_id.to_vec()),
-        km: arg.km,
-        km_nonce: arg.km_nonce,
+        recipient: arg.recipient,
+        recipient_nonce: arg.recipient_nonce,
         goal: arg.goal,
         resolver: ByteBuf::from(resolver),
         created_at: collection.created_at,
@@ -126,7 +126,7 @@ pub struct ReleasedArg {
     pub signature: ByteBuf,
 }
 
-/// The KM's only move: "I released" — closes funding, opens voting. Not a
+/// The recipient's only move: "I released" — closes funding, opens voting. Not a
 /// payout button (docs/game-spec.md §4). Time transitions that became due
 /// persist even when the action itself is rejected.
 #[ic_cdk::update]
@@ -141,7 +141,7 @@ fn released(arg: ReleasedArg) -> Result<(), String> {
         &arg.collection_id,
         &auth::Action::Released,
     );
-    auth::verify_wallet_signature(message.as_bytes(), &arg.signature, &record.km)
+    auth::verify_wallet_signature(message.as_bytes(), &arg.signature, &record.recipient)
         .map_err(|e| e.text().to_string())?;
 
     let mut collection = record.to_logic();
@@ -162,11 +162,11 @@ pub struct KmCancelArg {
     pub signature: ByteBuf,
 }
 
-/// The KM aborts their own collection early (docs/game-spec.md §4): refund
+/// The recipient aborts their own collection early (docs/game-spec.md §4): refund
 /// for everyone without waiting out the duration. FUNDING only — "released"
 /// hands the work to the vote and closes this door.
 #[ic_cdk::update]
-fn km_cancel(arg: KmCancelArg) -> Result<(), String> {
+fn recipient_cancel(arg: KmCancelArg) -> Result<(), String> {
     let key = crate::collection_key(&arg.chain, &arg.collection_id);
     let mut record =
         crate::load_collection(&key).ok_or_else(|| "unknown collection".to_string())?;
@@ -177,7 +177,7 @@ fn km_cancel(arg: KmCancelArg) -> Result<(), String> {
         &arg.collection_id,
         &auth::Action::KmCancel,
     );
-    auth::verify_wallet_signature(message.as_bytes(), &arg.signature, &record.km)
+    auth::verify_wallet_signature(message.as_bytes(), &arg.signature, &record.recipient)
         .map_err(|e| e.text().to_string())?;
 
     let mut collection = record.to_logic();
@@ -200,7 +200,7 @@ pub struct OperatorRefundArg {
 
 /// The platform operator's censorship move (game-spec §11): forces the
 /// refund verdict on any collection the clock has not decided yet. The only
-/// power is returning the contributors' own money — settle has no such
+/// power is returning the donors' own money — settle has no such
 /// door. Attributed forever in the certified record; the text takedown is
 /// the server's own half of the same button.
 #[ic_cdk::update]
@@ -285,7 +285,7 @@ async fn vote(arg: VoteArg) -> Result<(), String> {
         return Err("duplicate voter".to_string());
     }
 
-    let weight = crate::weight::book_value(&arg.chain, &arg.voter, &record.km).await?;
+    let weight = crate::weight::reputation(&arg.chain, &arg.voter, &record.recipient).await?;
 
     // The await yielded: reload the truth and let the machine judge. Persist
     // only a real change — a rejected vote must not cost a certified write.
@@ -330,8 +330,8 @@ pub struct SignedVerdict {
 }
 
 /// The signature on demand (docs/game-spec.md §7). Permissionless: the right
-/// is the derivation arithmetic, not who sends the call. `km` and `resolver` come
-/// from the collection record, so a foreign km or resolver is underivable by
+/// is the derivation arithmetic, not who sends the call. `recipient` and `resolver` come
+/// from the collection record, so a foreign recipient or resolver is underivable by
 /// construction; nothing is stored — a retry re-signs the same recorded
 /// outcome, and two outcomes for one collection never exist.
 #[ic_cdk::update]
@@ -346,7 +346,7 @@ async fn request_signature(arg: RequestSignatureArg) -> Result<SignedVerdict, St
     let escrow = auth::derive_escrow(
         spec,
         &arg.donor,
-        &record.km,
+        &record.recipient,
         arg.gross,
         arg.deadline,
         &record.resolver,
@@ -395,15 +395,15 @@ fn get_collection(chain: String, collection_id: ByteBuf) -> Option<CertifiedColl
 }
 
 #[ic_cdk::query]
-fn list_collections(chain: String, km: ByteBuf) -> Vec<ByteBuf> {
-    crate::collections_of_km(&chain, &km)
+fn list_collections(chain: String, recipient: ByteBuf) -> Vec<ByteBuf> {
+    crate::collections_of_km(&chain, &recipient)
         .into_iter()
         .map(ByteBuf::from)
         .collect()
 }
 
 /// The RESOLVER birth field for escrows of one collection: its derived
-/// Ed25519 pubkey. Every contributor needs it to call `create_escrow`.
+/// Ed25519 pubkey. Every donor needs it to call `create_escrow`.
 #[ic_cdk::query]
 fn get_resolver(chain: String, collection_id: ByteBuf) -> Option<ByteBuf> {
     let record = crate::load_collection(&crate::collection_key(&chain, &collection_id))?;

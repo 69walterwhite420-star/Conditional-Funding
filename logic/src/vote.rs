@@ -9,14 +9,14 @@ pub const MIN_VOTE_WEIGHT: u128 = 100_000;
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Voter(pub Vec<u8>);
 
-/// What the voter asserts about the KM's release claim.
+/// What the voter asserts about the recipient's release claim.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Choice {
     Released,
     NotReleased,
 }
 
-/// One recorded vote. `weight` is book[(chain, voter, km)] at the moment
+/// One recorded vote. `weight` is book[(chain, voter, recipient)] at the moment
 /// the vote was processed — there is no snapshot (game-spec §8).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Vote {

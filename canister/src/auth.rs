@@ -1,5 +1,5 @@
 //! Authorization is a wallet signature, never the calling principal
-//! (docs/game-spec.md §5): the message layout the KM and voters sign, its
+//! (docs/game-spec.md §5): the message layout the recipient and voters sign, its
 //! verification, and the collection_id derivation that keys collections and
 //! names the resolver derivation path.
 //!
@@ -149,17 +149,17 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// collection_id = sha256(TAG ‖ len(canister_id) u8 ‖ canister_id ‖ km ‖
-/// km_nonce_le) — deterministic, published in the drive's link, the key of
+/// collection_id = sha256(TAG ‖ len(canister_id) u8 ‖ canister_id ‖ recipient ‖
+/// recipient_nonce_le) — deterministic, published in the drive's link, the key of
 /// the collection and the derivation path of its resolver (game-spec §2).
 /// The principal is length-prefixed: principals vary in length, so the
 /// encoding must be injective.
 pub fn derive_collection_id(
     canister_id: &[u8],
-    km: &[u8],
-    km_nonce: u64,
+    recipient: &[u8],
+    recipient_nonce: u64,
 ) -> Result<[u8; 32], AuthError> {
-    let km: [u8; 32] = km.try_into().map_err(|_| AuthError::BadFieldLength)?;
+    let recipient: [u8; 32] = recipient.try_into().map_err(|_| AuthError::BadFieldLength)?;
     let len: u8 = canister_id
         .len()
         .try_into()
@@ -168,27 +168,27 @@ pub fn derive_collection_id(
     hasher.update(COLLECTION_TAG);
     hasher.update([len]);
     hasher.update(canister_id);
-    hasher.update(km);
-    hasher.update(km_nonce.to_le_bytes());
+    hasher.update(recipient);
+    hasher.update(recipient_nonce.to_le_bytes());
     Ok(hasher.finalize().into())
 }
 
 /// The escrow address of one contribution, derived from the declared birth
 /// fields with the same arithmetic the core's indexer uses (game-spec §7,
-/// factory-spec §4). `km` and `resolver` come from the collection record,
+/// factory-spec §4). `recipient` and `resolver` come from the collection record,
 /// never from the requester. A wrong declaration derives an address where no
 /// escrow will ever exist — a verdict for it is harmless.
 pub fn derive_escrow(
     spec: &ChainSpec,
     donor: &[u8],
-    km: &[u8],
+    recipient: &[u8],
     gross: u64,
     deadline: u64,
     resolver: &[u8],
     nonce: u64,
 ) -> Result<Vec<u8>, AuthError> {
     let donor: [u8; 32] = donor.try_into().map_err(|_| AuthError::BadFieldLength)?;
-    let km: [u8; 32] = km.try_into().map_err(|_| AuthError::BadFieldLength)?;
+    let recipient: [u8; 32] = recipient.try_into().map_err(|_| AuthError::BadFieldLength)?;
     let resolver: [u8; 32] = resolver.try_into().map_err(|_| AuthError::BadFieldLength)?;
     // The on-chain program takes deadline as i64; out-of-range is caught here.
     let deadline = i64::try_from(deadline).map_err(|_| AuthError::DeadlineOverflow)?;
@@ -202,10 +202,10 @@ pub fn derive_escrow(
         .ok_or(AuthError::MalformedConfig)?;
     // The shape owns its byte format: `crown-salt` is the single offchain
     // definition of the salt, parity-tested against the deployed program's
-    // `birth_salt`. The km is the streamer of every escrow in the collection.
+    // `birth_salt`. The recipient is the recipient of every escrow in the collection.
     let salt = crown_salt::two_outcome::salt(
         &donor,
-        &km,
+        &recipient,
         gross,
         deadline,
         &resolver,
@@ -344,7 +344,7 @@ mod tests {
     }
 
     #[test]
-    fn km_cancel_message_is_pinned() {
+    fn recipient_cancel_message_is_pinned() {
         assert_eq!(
             collection_message("solana-devnet", CANISTER, &COLLECTION, &Action::KmCancel),
             format!(
@@ -632,7 +632,7 @@ mod tests {
     }
 
     // Frozen cross-tool vector: salt is sha256 over the exact byte concat,
-    // computed independently with python3 hashlib over donor ‖ km ‖
+    // computed independently with python3 hashlib over donor ‖ recipient ‖
     // u64le(1000000) ‖ i64le(1900000000) ‖ resolver ‖ u16le(500) ‖ fee_wallet
     // ‖ u64le(7); the PDA arithmetic itself is parity-tested in crown-derive.
     const SALT_VECTOR: &str = "149c82b09a080ef4c92921d13d974177bfea2dd546ef8b798627e3e4245afe6b";
@@ -640,14 +640,14 @@ mod tests {
     #[test]
     fn escrow_matches_reference_salt() {
         let donor = [0x11; 32];
-        let km = [0x22; 32];
+        let recipient = [0x22; 32];
         let resolver = [0x33; 32];
         let escrow =
-            derive_escrow(&spec(), &donor, &km, 1_000_000, 1_900_000_000, &resolver, 7).unwrap();
+            derive_escrow(&spec(), &donor, &recipient, 1_000_000, 1_900_000_000, &resolver, 7).unwrap();
 
         let mut hasher = Sha256::new();
         hasher.update(donor);
-        hasher.update(km);
+        hasher.update(recipient);
         hasher.update(1_000_000u64.to_le_bytes());
         hasher.update(1_900_000_000i64.to_le_bytes());
         hasher.update(resolver);

@@ -2,7 +2,7 @@
 //! wallet keys, so the shell scripts never re-implement the byte protocol.
 //!
 //! Usage:
-//!   participant collection-id <canister-principal> <km_hex> <km_nonce>
+//!   participant collection-id <canister-principal> <recipient_hex> <recipient_nonce>
 //!   participant collection-message <chain> <canister-principal> <collection_id_hex> <action> [args]
 //!       action: create <goal> <duration> | released | vote <released|not_released>
 //!   participant sol-sign <keypair.json> <message-file>
@@ -33,15 +33,15 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let out = match args.get(1).map(String::as_str) {
         Some("collection-id") => {
-            let [canister, km, km_nonce] = &args[2..] else {
-                panic!("collection-id <canister> <km_hex> <km_nonce>");
+            let [canister, recipient, recipient_nonce] = &args[2..] else {
+                panic!("collection-id <canister> <recipient_hex> <recipient_nonce>");
             };
             let canister = Principal::from_text(canister).expect("principal");
             hex::encode(
                 auth::derive_collection_id(
                     canister.as_slice(),
-                    &hex_arg(km),
-                    km_nonce.parse().expect("km_nonce"),
+                    &hex_arg(recipient),
+                    recipient_nonce.parse().expect("recipient_nonce"),
                 )
                 .expect("collection id"),
             )

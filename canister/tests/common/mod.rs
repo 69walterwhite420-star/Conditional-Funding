@@ -83,11 +83,11 @@ pub fn setup_with_index() -> (PocketIc, Principal, Principal) {
     (pic, game, index)
 }
 
-pub fn seed_reputation(pic: &PocketIc, index: Principal, wallet: &[u8], km: &[u8], value: u128) {
+pub fn seed_reputation(pic: &PocketIc, index: Principal, wallet: &[u8], recipient: &[u8], value: u128) {
     let arg = Encode!(
         &CHAIN.to_string(),
         &ByteBuf::from(wallet.to_vec()),
-        &ByteBuf::from(km.to_vec()),
+        &ByteBuf::from(recipient.to_vec()),
         &value
     )
     .unwrap();
@@ -153,12 +153,12 @@ pub struct Created {
 pub fn create_collection(
     pic: &PocketIc,
     canister: Principal,
-    km: &Wallet,
-    km_nonce: u64,
+    recipient: &Wallet,
+    recipient_nonce: u64,
     duration: u64,
 ) -> Result<Created, String> {
     let collection_id =
-        auth::derive_collection_id(canister.as_slice(), &km.address, km_nonce).unwrap();
+        auth::derive_collection_id(canister.as_slice(), &recipient.address, recipient_nonce).unwrap();
     let message = auth::collection_message(
         CHAIN,
         &canister.to_text(),
@@ -170,11 +170,11 @@ pub fn create_collection(
     );
     let arg = CreateArg {
         chain: CHAIN.to_string(),
-        km: ByteBuf::from(km.address.clone()),
-        km_nonce,
+        recipient: ByteBuf::from(recipient.address.clone()),
+        recipient_nonce,
         goal: GOAL,
         duration,
-        signature: ByteBuf::from(sign(km, message.as_bytes())),
+        signature: ByteBuf::from(sign(recipient, message.as_bytes())),
     };
     let (result,): (Result<ByteBuf, String>,) =
         update(pic, canister, "create_collection", Encode!(&arg).unwrap());
@@ -208,7 +208,7 @@ pub fn released(
     result
 }
 
-pub fn km_cancel(
+pub fn recipient_cancel(
     pic: &PocketIc,
     canister: Principal,
     collection_id: &[u8],
@@ -226,7 +226,7 @@ pub fn km_cancel(
         signature: ByteBuf::from(sign(signer, message.as_bytes())),
     };
     let (result,): (Result<(), String>,) =
-        update(pic, canister, "km_cancel", Encode!(&arg).unwrap());
+        update(pic, canister, "recipient_cancel", Encode!(&arg).unwrap());
     result
 }
 

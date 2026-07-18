@@ -1,4 +1,4 @@
-//! G2 integration: the canister inside PocketIC — collections, KM
+//! G2 integration: the canister inside PocketIC — collections, recipient
 //! signatures, per-collection resolvers, timer transitions, certified state
 //! (docs/build-plan.md G2).
 //!
@@ -18,13 +18,13 @@ use serde_bytes::ByteBuf;
 #[ignore = "needs pocket-ic; run scripts/test-canister.sh"]
 fn create_released_and_certificates() {
     let (pic, canister) = setup();
-    let km = wallet(1);
+    let recipient = wallet(1);
 
-    let created = create_collection(&pic, canister, &km, 1, DURATION).unwrap();
+    let created = create_collection(&pic, canister, &recipient, 1, DURATION).unwrap();
     let collection = fetch_collection(&pic, canister, &created.collection_id);
     let record = collection_state(&collection);
     assert_eq!(record.state, conditional_funding::StateView::Funding);
-    assert_eq!(record.km.as_slice(), km.address.as_slice());
+    assert_eq!(record.recipient.as_slice(), recipient.address.as_slice());
     assert_eq!((record.goal, record.duration), (GOAL, DURATION));
     // The collection snapshots the testnet profile at birth.
     assert_eq!(record.voting_period, VOTING_PERIOD);
@@ -33,7 +33,7 @@ fn create_released_and_certificates() {
     assert_eq!(record.resolver.len(), 32, "derived resolver is a pubkey");
     verify_certified_collection(&pic, canister, &collection);
 
-    released(&pic, canister, &created.collection_id, &km).unwrap();
+    released(&pic, canister, &created.collection_id, &recipient).unwrap();
     let collection = fetch_collection(&pic, canister, &created.collection_id);
     assert!(matches!(
         collection_state(&collection).state,
@@ -41,14 +41,14 @@ fn create_released_and_certificates() {
     ));
     verify_certified_collection(&pic, canister, &collection);
     // Replay of the same released changes nothing and reports the state.
-    let error = released(&pic, canister, &created.collection_id, &km).unwrap_err();
+    let error = released(&pic, canister, &created.collection_id, &recipient).unwrap_err();
     assert_eq!(error, "invalid transition");
 
     let (ids,): (Vec<ByteBuf>,) = query(
         &pic,
         canister,
         "list_collections",
-        Encode!(&CHAIN.to_string(), &ByteBuf::from(km.address.clone())).unwrap(),
+        Encode!(&CHAIN.to_string(), &ByteBuf::from(recipient.address.clone())).unwrap(),
     );
     assert_eq!(ids, vec![ByteBuf::from(created.collection_id)]);
 
@@ -60,10 +60,10 @@ fn create_released_and_certificates() {
 #[ignore = "needs pocket-ic; run scripts/test-canister.sh"]
 fn resolvers_are_per_collection_and_stable() {
     let (pic, canister) = setup();
-    let km = wallet(1);
+    let recipient = wallet(1);
 
-    let a = create_collection(&pic, canister, &km, 1, DURATION).unwrap();
-    let b = create_collection(&pic, canister, &km, 2, DURATION).unwrap();
+    let a = create_collection(&pic, canister, &recipient, 1, DURATION).unwrap();
+    let b = create_collection(&pic, canister, &recipient, 2, DURATION).unwrap();
     assert_ne!(a.collection_id, b.collection_id);
 
     let resolver_a = collection_state(&fetch_collection(&pic, canister, &a.collection_id)).resolver;
@@ -83,15 +83,15 @@ fn resolvers_are_per_collection_and_stable() {
 #[ignore = "needs pocket-ic; run scripts/test-canister.sh"]
 fn creation_validation_and_duplicates() {
     let (pic, canister) = setup();
-    let km = wallet(1);
+    let recipient = wallet(1);
 
-    create_collection(&pic, canister, &km, 1, DURATION).unwrap();
-    let error = create_collection(&pic, canister, &km, 1, DURATION).unwrap_err();
+    create_collection(&pic, canister, &recipient, 1, DURATION).unwrap();
+    let error = create_collection(&pic, canister, &recipient, 1, DURATION).unwrap_err();
     assert_eq!(error, "collection already exists");
 
-    let error = create_collection(&pic, canister, &km, 2, logic::MIN_DURATION - 1).unwrap_err();
+    let error = create_collection(&pic, canister, &recipient, 2, logic::MIN_DURATION - 1).unwrap_err();
     assert_eq!(error, "duration out of range");
-    let error = create_collection(&pic, canister, &km, 2, logic::MAX_DURATION + 1).unwrap_err();
+    let error = create_collection(&pic, canister, &recipient, 2, logic::MAX_DURATION + 1).unwrap_err();
     assert_eq!(error, "duration out of range");
 }
 
@@ -99,11 +99,11 @@ fn creation_validation_and_duplicates() {
 #[ignore = "needs pocket-ic; run scripts/test-canister.sh"]
 fn foreign_signatures_are_rejected() {
     let (pic, canister) = setup();
-    let km = wallet(1);
+    let recipient = wallet(1);
     let stranger = wallet(3);
 
-    // Creation signed by someone who is not the declared km.
-    let collection_id = auth::derive_collection_id(canister.as_slice(), &km.address, 1).unwrap();
+    // Creation signed by someone who is not the declared recipient.
+    let collection_id = auth::derive_collection_id(canister.as_slice(), &recipient.address, 1).unwrap();
     let message = auth::collection_message(
         CHAIN,
         &canister.to_text(),
@@ -115,8 +115,8 @@ fn foreign_signatures_are_rejected() {
     );
     let arg = CreateArg {
         chain: CHAIN.to_string(),
-        km: ByteBuf::from(km.address.clone()),
-        km_nonce: 1,
+        recipient: ByteBuf::from(recipient.address.clone()),
+        recipient_nonce: 1,
         goal: GOAL,
         duration: DURATION,
         signature: ByteBuf::from(sign(&stranger, message.as_bytes())),
@@ -125,24 +125,24 @@ fn foreign_signatures_are_rejected() {
         update(&pic, canister, "create_collection", Encode!(&arg).unwrap());
     assert_eq!(result.unwrap_err(), "bad signature");
 
-    // A relayer bumps the goal after the km signed: the payload is bound.
+    // A relayer bumps the goal after the recipient signed: the payload is bound.
     let arg = CreateArg {
         chain: CHAIN.to_string(),
-        km: ByteBuf::from(km.address.clone()),
-        km_nonce: 1,
+        recipient: ByteBuf::from(recipient.address.clone()),
+        recipient_nonce: 1,
         goal: GOAL * 2,
         duration: DURATION,
-        signature: ByteBuf::from(sign(&km, message.as_bytes())),
+        signature: ByteBuf::from(sign(&recipient, message.as_bytes())),
     };
     let (result,): (Result<ByteBuf, String>,) =
         update(&pic, canister, "create_collection", Encode!(&arg).unwrap());
     assert_eq!(result.unwrap_err(), "bad signature");
 
     // Honest creations of two collections.
-    let a = create_collection(&pic, canister, &km, 1, DURATION).unwrap();
-    let b = create_collection(&pic, canister, &km, 2, DURATION).unwrap();
+    let a = create_collection(&pic, canister, &recipient, 1, DURATION).unwrap();
+    let b = create_collection(&pic, canister, &recipient, 2, DURATION).unwrap();
 
-    // A stranger's key is not the km.
+    // A stranger's key is not the recipient.
     let error = released(&pic, canister, &a.collection_id, &stranger).unwrap_err();
     assert_eq!(error, "bad signature");
 
@@ -156,7 +156,7 @@ fn foreign_signatures_are_rejected() {
     let arg = ReleasedArg {
         chain: CHAIN.to_string(),
         collection_id: ByteBuf::from(a.collection_id.clone()),
-        signature: ByteBuf::from(sign(&km, message.as_bytes())),
+        signature: ByteBuf::from(sign(&recipient, message.as_bytes())),
     };
     let (result,): (Result<(), String>,) =
         update(&pic, canister, "released", Encode!(&arg).unwrap());
@@ -175,7 +175,7 @@ fn foreign_signatures_are_rejected() {
     let arg = ReleasedArg {
         chain: CHAIN.to_string(),
         collection_id: ByteBuf::from(a.collection_id.clone()),
-        signature: ByteBuf::from(sign(&km, message.as_bytes())),
+        signature: ByteBuf::from(sign(&recipient, message.as_bytes())),
     };
     let (result,): (Result<(), String>,) =
         update(&pic, canister, "released", Encode!(&arg).unwrap());
@@ -193,12 +193,12 @@ fn foreign_signatures_are_rejected() {
 #[ignore = "needs pocket-ic; run scripts/test-canister.sh"]
 fn time_expires_collections_with_and_without_the_timer() {
     let (pic, canister) = setup();
-    let km = wallet(1);
+    let recipient = wallet(1);
 
     // Collection A dies by the global timer alone.
-    let a = create_collection(&pic, canister, &km, 1, DURATION).unwrap();
+    let a = create_collection(&pic, canister, &recipient, 1, DURATION).unwrap();
     // Collection B dies inside the rejected released (time first).
-    let b = create_collection(&pic, canister, &km, 2, DURATION).unwrap();
+    let b = create_collection(&pic, canister, &recipient, 2, DURATION).unwrap();
 
     pic.advance_time(std::time::Duration::from_secs(DURATION + 90));
     pic.tick();
@@ -212,7 +212,7 @@ fn time_expires_collections_with_and_without_the_timer() {
         }
     );
 
-    let error = released(&pic, canister, &b.collection_id, &km).unwrap_err();
+    let error = released(&pic, canister, &b.collection_id, &recipient).unwrap_err();
     assert_eq!(error, "invalid transition");
     let collection = fetch_collection(&pic, canister, &b.collection_id);
     assert_eq!(
@@ -227,10 +227,10 @@ fn time_expires_collections_with_and_without_the_timer() {
 #[ignore = "needs pocket-ic; run scripts/test-canister.sh"]
 fn empty_voting_refunds_by_timer() {
     let (pic, canister) = setup();
-    let km = wallet(1);
+    let recipient = wallet(1);
 
-    let created = create_collection(&pic, canister, &km, 1, DURATION).unwrap();
-    released(&pic, canister, &created.collection_id, &km).unwrap();
+    let created = create_collection(&pic, canister, &recipient, 1, DURATION).unwrap();
+    released(&pic, canister, &created.collection_id, &recipient).unwrap();
 
     pic.advance_time(std::time::Duration::from_secs(VOTING_PERIOD + 90));
     pic.tick();
@@ -249,16 +249,16 @@ fn empty_voting_refunds_by_timer() {
 #[ignore = "needs pocket-ic; run scripts/test-canister.sh"]
 fn upgrade_preserves_state_and_rebuilds_timers() {
     let (pic, canister) = setup();
-    let km = wallet(1);
+    let recipient = wallet(1);
 
     // Three collections in three states: A stays FUNDING and is released
     // after the upgrade; B sits in VOTING and must be tallied by a timer
     // whose due index only exists if post_upgrade rebuilt it; C stays
     // FUNDING and must expire the same way.
-    let a = create_collection(&pic, canister, &km, 1, DURATION).unwrap();
-    let b = create_collection(&pic, canister, &km, 2, DURATION).unwrap();
-    let c = create_collection(&pic, canister, &km, 3, DURATION).unwrap();
-    released(&pic, canister, &b.collection_id, &km).unwrap();
+    let a = create_collection(&pic, canister, &recipient, 1, DURATION).unwrap();
+    let b = create_collection(&pic, canister, &recipient, 2, DURATION).unwrap();
+    let c = create_collection(&pic, canister, &recipient, 3, DURATION).unwrap();
+    released(&pic, canister, &b.collection_id, &recipient).unwrap();
 
     let before_a = fetch_collection(&pic, canister, &a.collection_id).data;
     let before_b = fetch_collection(&pic, canister, &b.collection_id).data;
@@ -280,7 +280,7 @@ fn upgrade_preserves_state_and_rebuilds_timers() {
     }
 
     // The machine keeps moving: a pre-upgrade collection accepts actions.
-    released(&pic, canister, &a.collection_id, &km).unwrap();
+    released(&pic, canister, &a.collection_id, &recipient).unwrap();
 
     // And the rebuilt due index still fires: B tallies (empty vote →
     // refund), C expires, A tallies after its own voting window.
@@ -306,12 +306,12 @@ fn many_simultaneous_deadlines_all_finalize() {
     // timer: process_due caps its work per tick and drains the rest on the
     // near-immediate follow-up tick, so every one still finalizes.
     let (pic, canister) = setup();
-    let km = wallet(1);
+    let recipient = wallet(1);
 
     let n: u64 = 120; // > MAX_DUE_PER_TICK (50): forces multi-tick draining.
     let ids: Vec<Vec<u8>> = (0..n)
         .map(|i| {
-            create_collection(&pic, canister, &km, i + 1, DURATION)
+            create_collection(&pic, canister, &recipient, i + 1, DURATION)
                 .unwrap()
                 .collection_id
         })
@@ -340,10 +340,10 @@ fn many_simultaneous_deadlines_all_finalize() {
 #[ignore = "needs pocket-ic; run scripts/test-canister.sh"]
 fn operator_refund_refunds_and_attributes() {
     let (pic, canister) = setup();
-    let km = wallet(1);
+    let recipient = wallet(1);
 
     // FUNDING → operator refund: verdict Refund, attributed, certified.
-    let created = create_collection(&pic, canister, &km, 1, DURATION).unwrap();
+    let created = create_collection(&pic, canister, &recipient, 1, DURATION).unwrap();
     operator_refund(&pic, canister, &created.collection_id, &operator()).unwrap();
     let collection = fetch_collection(&pic, canister, &created.collection_id);
     let record = collection_state(&collection);
@@ -362,8 +362,8 @@ fn operator_refund_refunds_and_attributes() {
     assert_eq!(error, "invalid transition");
 
     // VOTING is open to the operator too.
-    let voting = create_collection(&pic, canister, &km, 2, DURATION).unwrap();
-    released(&pic, canister, &voting.collection_id, &km).unwrap();
+    let voting = create_collection(&pic, canister, &recipient, 2, DURATION).unwrap();
+    released(&pic, canister, &voting.collection_id, &recipient).unwrap();
     operator_refund(&pic, canister, &voting.collection_id, &operator()).unwrap();
     let record = collection_state(&fetch_collection(&pic, canister, &voting.collection_id));
     assert_eq!(
@@ -379,11 +379,11 @@ fn operator_refund_refunds_and_attributes() {
 #[ignore = "needs pocket-ic; run scripts/test-canister.sh"]
 fn operator_refund_rejects_foreign_wallets() {
     let (pic, canister) = setup();
-    let km = wallet(1);
+    let recipient = wallet(1);
 
-    let created = create_collection(&pic, canister, &km, 1, DURATION).unwrap();
-    // Neither the KM nor a stranger holds the operator's pen.
-    for signer in [&km, &wallet(9)] {
+    let created = create_collection(&pic, canister, &recipient, 1, DURATION).unwrap();
+    // Neither the recipient nor a stranger holds the operator's pen.
+    for signer in [&recipient, &wallet(9)] {
         let error = operator_refund(&pic, canister, &created.collection_id, signer).unwrap_err();
         assert_eq!(error, "bad signature");
     }
@@ -395,16 +395,16 @@ fn operator_refund_rejects_foreign_wallets() {
 
 #[test]
 #[ignore = "needs pocket-ic; run scripts/test-canister.sh"]
-fn km_cancel_refunds_early_but_not_from_voting() {
+fn recipient_cancel_refunds_early_but_not_from_voting() {
     let (pic, canister) = setup();
-    let km = wallet(1);
+    let recipient = wallet(1);
 
-    // Only the KM's own pen opens the early exit.
-    let created = create_collection(&pic, canister, &km, 1, DURATION).unwrap();
-    let error = km_cancel(&pic, canister, &created.collection_id, &wallet(9)).unwrap_err();
+    // Only the recipient's own pen opens the early exit.
+    let created = create_collection(&pic, canister, &recipient, 1, DURATION).unwrap();
+    let error = recipient_cancel(&pic, canister, &created.collection_id, &wallet(9)).unwrap_err();
     assert_eq!(error, "bad signature");
 
-    km_cancel(&pic, canister, &created.collection_id, &km).unwrap();
+    recipient_cancel(&pic, canister, &created.collection_id, &recipient).unwrap();
     let record = collection_state(&fetch_collection(&pic, canister, &created.collection_id));
     assert_eq!(
         record.state,
@@ -412,17 +412,17 @@ fn km_cancel_refunds_early_but_not_from_voting() {
             outcome: conditional_funding::OutcomeView::Refund
         }
     );
-    // The KM's own cancel is not the operator's censorship move.
+    // The recipient's own cancel is not the operator's censorship move.
     assert!(record.operator_refunded_at.is_none());
 
     // Replay is a no-op on the dead collection.
-    let error = km_cancel(&pic, canister, &created.collection_id, &km).unwrap_err();
+    let error = recipient_cancel(&pic, canister, &created.collection_id, &recipient).unwrap_err();
     assert_eq!(error, "invalid transition");
 
     // "released" hands the work to the vote and closes this door.
-    let voting = create_collection(&pic, canister, &km, 2, DURATION).unwrap();
-    released(&pic, canister, &voting.collection_id, &km).unwrap();
-    let error = km_cancel(&pic, canister, &voting.collection_id, &km).unwrap_err();
+    let voting = create_collection(&pic, canister, &recipient, 2, DURATION).unwrap();
+    released(&pic, canister, &voting.collection_id, &recipient).unwrap();
+    let error = recipient_cancel(&pic, canister, &voting.collection_id, &recipient).unwrap_err();
     assert_eq!(error, "invalid transition");
     assert!(matches!(
         collection_state(&fetch_collection(&pic, canister, &voting.collection_id)).state,

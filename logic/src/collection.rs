@@ -5,7 +5,7 @@
 //! `Tick` is the identity action: pure time, nothing else. A failed action
 //! therefore still applies due time transitions — the caller relies on it.
 //!
-//! `goal` and `km_nonce` do not live here: they enter no transition, no
+//! `goal` and `recipient_nonce` do not live here: they enter no transition, no
 //! check and no payout — they are canister metadata (game-spec §9).
 
 use crate::verdict::{
@@ -18,7 +18,7 @@ use crate::vote::{MIN_VOTE_WEIGHT, Vote};
 pub const LOGIC_VERSION: u32 = 2;
 
 /// All times are unix seconds; time is always an argument, never a syscall.
-/// The KM's window to press "released" runs from creation.
+/// The recipient's window to press "released" runs from creation.
 pub const MIN_DURATION: u64 = 60; // 1 minute
 pub const MAX_DURATION: u64 = 7_776_000; // 90 days
 
@@ -54,16 +54,16 @@ pub struct Collection {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
-    /// The KM claims the release; voting starts. Not a payout button.
+    /// The recipient claims the release; voting starts. Not a payout button.
     Released,
-    /// The KM aborts their own collection early: refund for everyone
+    /// The recipient aborts their own collection early: refund for everyone
     /// without waiting out the duration. FUNDING only — "released" hands
     /// the work to the vote and closes this door.
     KmCancel,
     /// A reputation holder votes.
     Vote(Vote),
     /// The platform operator forces the refund verdict — the censorship
-    /// move. Its only power is returning the contributors' own money:
+    /// move. Its only power is returning the donors' own money:
     /// allowed from any state the clock has not yet decided, never out of
     /// Decided.
     OperatorRefund,
@@ -86,7 +86,7 @@ pub enum StepError {
     Overflow,
 }
 
-/// Validates the KM's handles against the rules and births the collection
+/// Validates the recipient's handles against the rules and births the collection
 /// in FUNDING. On `Err` no collection exists.
 pub fn create(now: u64, profile: &Profile, duration: u64) -> Result<Collection, CreateError> {
     if !(MIN_DURATION..=MAX_DURATION).contains(&duration) {
@@ -147,7 +147,7 @@ pub fn step(collection: &mut Collection, action: Action, now: u64) -> Result<(),
     Ok(())
 }
 
-/// Due time transitions: expiry of the KM's window refunds, the end of the
+/// Due time transitions: expiry of the recipient's window refunds, the end of the
 /// voting period tallies the verdict. `Decided` never changes again.
 fn advance(collection: &mut Collection, now: u64) -> Result<(), StepError> {
     match collection.state.clone() {
@@ -317,8 +317,8 @@ mod tests {
     // --- the drawn diagram ---------------------------------------------
 
     #[test]
-    fn km_cancel_refunds_funding_only() {
-        // The KM releases everyone early…
+    fn recipient_cancel_refunds_funding_only() {
+        // The recipient releases everyone early…
         let mut c = collection();
         step(&mut c, Action::KmCancel, T0 + 1).unwrap();
         assert_eq!(

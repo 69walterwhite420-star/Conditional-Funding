@@ -76,13 +76,13 @@ fn settled_collection(
     pic: &PocketIc,
     game: Principal,
     index: Principal,
-    km: &Wallet,
-    km_nonce: u64,
+    recipient: &Wallet,
+    recipient_nonce: u64,
 ) -> Vec<u8> {
     let voter = wallet(9);
-    seed_reputation(pic, index, &voter.address, &km.address, 5_000_000);
-    let created = create_collection(pic, game, km, km_nonce, DURATION).unwrap();
-    released(pic, game, &created.collection_id, km).unwrap();
+    seed_reputation(pic, index, &voter.address, &recipient.address, 5_000_000);
+    let created = create_collection(pic, game, recipient, recipient_nonce, DURATION).unwrap();
+    released(pic, game, &created.collection_id, recipient).unwrap();
     cast_vote(
         pic,
         game,
@@ -110,9 +110,9 @@ fn verify(resolver: &[u8], message: &[u8], signature: &[u8]) -> bool {
 #[ignore = "needs pocket-ic; run scripts/test-canister.sh"]
 fn settle_signature_verifies_and_binds() {
     let (pic, game, index) = setup_with_index();
-    let km = wallet(1);
+    let recipient = wallet(1);
     let donor = wallet(2);
-    let collection_id = settled_collection(&pic, game, index, &km, 1);
+    let collection_id = settled_collection(&pic, game, index, &recipient, 1);
     let record = collection_state(&fetch_collection(&pic, game, &collection_id));
     let deadline = escrow_deadline(&pic);
 
@@ -133,7 +133,7 @@ fn settle_signature_verifies_and_binds() {
     let escrow = auth::derive_escrow(
         spec,
         &donor.address,
-        &km.address,
+        &recipient.address,
         GROSS,
         deadline,
         &record.resolver,
@@ -160,7 +160,7 @@ fn settle_signature_verifies_and_binds() {
     let other = auth::derive_escrow(
         spec,
         &donor.address,
-        &km.address,
+        &recipient.address,
         GROSS,
         deadline,
         &record.resolver,
@@ -193,15 +193,15 @@ fn settle_signature_verifies_and_binds() {
 #[ignore = "needs pocket-ic; run scripts/test-canister.sh"]
 fn foreign_collections_never_share_a_signature() {
     let (pic, game, index) = setup_with_index();
-    let km = wallet(1);
+    let recipient = wallet(1);
     let donor = wallet(2);
-    let settled = settled_collection(&pic, game, index, &km, 1);
+    let settled = settled_collection(&pic, game, index, &recipient, 1);
     let deadline = escrow_deadline(&pic);
 
-    // A second settled collection of the same km: its resolver differs, so
+    // A second settled collection of the same recipient: its resolver differs, so
     // the same declared birth fields derive a different escrow and the
     // signatures never cross.
-    let other = settled_collection(&pic, game, index, &km, 2);
+    let other = settled_collection(&pic, game, index, &recipient, 2);
     let a =
         request_signature(&pic, game, &settled, &donor.address, GROSS, deadline, NONCE).unwrap();
     let b = request_signature(&pic, game, &other, &donor.address, GROSS, deadline, NONCE).unwrap();
@@ -226,12 +226,12 @@ fn foreign_collections_never_share_a_signature() {
 #[ignore = "needs pocket-ic; run scripts/test-canister.sh"]
 fn no_verdict_no_signature_and_refund_signs_refund() {
     let (pic, game, index) = setup_with_index();
-    let km = wallet(1);
+    let recipient = wallet(1);
     let donor = wallet(2);
     let _ = index;
 
     // FUNDING: no verdict yet, no signature at all.
-    let created = create_collection(&pic, game, &km, 1, DURATION).unwrap();
+    let created = create_collection(&pic, game, &recipient, 1, DURATION).unwrap();
     let deadline = escrow_deadline(&pic);
     let error = request_signature(
         &pic,
@@ -283,9 +283,9 @@ fn operator_refund_signature_verifies() {
     // request_signature hands out outcome 1 for any member escrow, and the
     // signature verifies against the collection's resolver.
     let (pic, game) = setup();
-    let km = wallet(1);
+    let recipient = wallet(1);
     let donor = wallet(2);
-    let created = create_collection(&pic, game, &km, 1, DURATION).unwrap();
+    let created = create_collection(&pic, game, &recipient, 1, DURATION).unwrap();
     let deadline = escrow_deadline(&pic);
 
     // No verdict yet — no signature.
