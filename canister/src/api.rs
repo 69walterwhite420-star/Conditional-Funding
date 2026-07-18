@@ -287,9 +287,11 @@ async fn vote(arg: VoteArg) -> Result<(), String> {
 
     let weight = crate::weight::book_value(&arg.chain, &arg.voter, &record.km).await?;
 
-    // The await yielded: reload the truth and let the machine judge.
+    // The await yielded: reload the truth and let the machine judge. Persist
+    // only a real change — a rejected vote must not cost a certified write.
     let mut record =
         crate::load_collection(&key).ok_or_else(|| "unknown collection".to_string())?;
+    let before = record.clone();
     let mut collection = record.to_logic();
     let result = logic::step(
         &mut collection,
@@ -304,7 +306,9 @@ async fn vote(arg: VoteArg) -> Result<(), String> {
         crate::now_seconds(),
     );
     record.absorb(&collection);
-    crate::save_collection(&record);
+    if record != before {
+        crate::save_collection(&record);
+    }
     result.map_err(step_error_text)
 }
 
