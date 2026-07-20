@@ -9,12 +9,30 @@
 #      signature does not open settle (a negative against the contract);
 #      claim(1) — the money returns, no Settled;
 #   3. escrow E4 (outside the game, short deadline): refund() — no Settled;
-#   4. collection K1 (settle): two donors — the donor (E1) and
-#      donor2 (E2) — «ready» → vote → settle verdict → two
-#      on-demand signatures → claim(0) on each → 2 × Settled → the book
+#   4. collection K1 (settle): three contributions — the donor (E1) and
+#      donor2 (E2, E5) — «ready» → vote → settle verdict → on-demand
+#      signatures → claim(0) on E1 and E2 → 2 × Settled → the book
 #      credits EACH donor their gross; E1's signature does not claim
 #      E2 (a negative);
-#   5. the book totals are exact for both donors, zero anomalies.
+#   5. the partial claim: E5 is never claimed. The book counts executed
+#      claims, not signed verdicts — donor2 gets E2's payout and nothing
+#      for E5; the escrow stays open with its whole gross, and its verdict
+#      is still issued on demand;
+#   6. the late escrow E6, born AFTER the verdict was recorded (§13.5):
+#      the standing verdict is settle for it too — the money goes to the
+#      recipient and the book credits the donor;
+#   7. refund() beats an unexecuted settle (§13.6, §13.13): E7 is born with
+#      a 45 s DEADLINE, its settle signature is taken and deliberately not
+#      executed; after the deadline refund() returns the gross to the donor
+#      and the valid signature is then worthless;
+#   8. the book deltas are exact for both donors, stable after the refunds,
+#      zero anomalies;
+#   9. E5's money is not stranded: after the book is settled its DEADLINE
+#      has long passed, and refund() gives donor2 the whole gross back.
+#
+# Every book assertion is a DELTA from the baseline read at startup: the
+# local replica is shared and never wiped, so what earlier runs credited
+# these wallets is still there.
 #
 # With the testnet profile (voting_period = 120 s) the full run is ~10 min.
 #
@@ -42,6 +60,17 @@ E1_GROSS=30000
 E2_GROSS=20000
 E3_GROSS=10000
 E4_GROSS=5000
+# The contribution nobody ever claims (act 5) and the two escrows born after
+# K1's verdict: the late one (act 6) and the one whose DEADLINE beats its own
+# settle (act 7).
+E5_GROSS=3000
+E6_GROSS=7000
+E7_GROSS=4000
+# Short DEADLINEs, in seconds from birth. E5's must expire well before act 9
+# and E7's before act 7; both are far shorter than what the UI would set
+# (§13.6), which is exactly the case under test.
+E5_DEADLINE=60
+E7_DEADLINE=45
 K1_DURATION=1800
 K2_DURATION=60
 GOAL=1000000
@@ -191,12 +220,15 @@ echo "donor=$DONOR recipient=$RECIPIENT donor2=$DONOR2"
 
 echo "== fund donor2 if needed"
 SOL_BAL=$(solana balance "$DONOR2" -u "$SOL_RPC_URL" | awk '{print $1}')
-if python3 -c "import sys; sys.exit(0 if float('$SOL_BAL') < 0.02 else 1)"; then
+# donor2 now births two escrows a run, and the escrow account's rent is never
+# refunded (the indexer's seam is never closed) — so the floor is per-run
+# consumption, not one transaction's worth.
+if python3 -c "import sys; sys.exit(0 if float('$SOL_BAL') < 0.05 else 1)"; then
     solana transfer -u "$SOL_RPC_URL" --keypair "$SOL_DONOR_KEYPAIR" \
-        --allow-unfunded-recipient "$DONOR2" 0.03
+        --allow-unfunded-recipient "$DONOR2" 0.1
 fi
 USDC_BAL=$(driver balance "$SOL_RPC_URL" "$DONOR2")
-if [ "$USDC_BAL" -lt "$E2_GROSS" ]; then
+if [ "$USDC_BAL" -lt "$((E2_GROSS + E5_GROSS))" ]; then
     spl-token transfer -u "$SOL_RPC_URL" --owner "$SOL_DONOR_KEYPAIR" \
         --fee-payer "$SOL_DONOR_KEYPAIR" --fund-recipient --allow-unfunded-recipient \
         "$USDC" 0.03 "$DONOR2"
@@ -257,6 +289,13 @@ DONOR_BLOB=$(blob_hex "$DONOR_HEX")
 RECIPIENT_BLOB=$(blob_hex "$RECIPIENT_HEX")
 DONOR2_BLOB=$(blob_hex "$DONOR2_HEX")
 
+# The book survives an upgrade of crown-index and the replica is never wiped,
+# so what earlier runs credited these wallets is the baseline of this one.
+# Every assertion below is a delta from it.
+BASE_REP=$(reputation "$DONOR_BLOB" "$RECIPIENT_BLOB")
+BASE_REP2=$(reputation "$DONOR2_BLOB" "$RECIPIENT_BLOB")
+echo "book baseline: donor $BASE_REP, donor2 $BASE_REP2"
+
 # ---- acts -----------------------------------------------------------------
 
 echo "== direct donate: the reputation the donor will vote with"
@@ -292,14 +331,15 @@ driver claim "$SOL_RPC_URL" "$SOL_DONOR_KEYPAIR" "$E3" 1 "$SIG_E3" "$R2"
 [ "$(driver balance "$SOL_RPC_URL" "$DONOR")" = "$((BEFORE + E3_GROSS))" ] || { echo "FAIL: refund claim"; exit 1; }
 
 echo "== the donate ingest must land before the vote"
+DONATED=$((BASE_REP + SOL_DONATE))
 REP=""
 for _ in $(seq 1 90); do
     REP=$(reputation "$DONOR_BLOB" "$RECIPIENT_BLOB")
-    echo "reputation: $REP/$SOL_DONATE"
-    [ "$REP" = "$SOL_DONATE" ] && break
+    echo "reputation: $REP/$DONATED"
+    [ "$REP" = "$DONATED" ] && break
     sleep 10
 done
-[ "$REP" = "$SOL_DONATE" ] || { echo "FAIL: donate not ingested"; exit 1; }
+[ "$REP" = "$DONATED" ] || { echo "FAIL: donate not ingested"; exit 1; }
 
 echo "== act K1 (settle): two donors, one verdict"
 K1=$(create_collection $((NONCE + 2)) "$GOAL" "$K1_DURATION")
@@ -310,6 +350,11 @@ E1=$(driver create "$SOL_RPC_URL" "$SOL_DONOR_KEYPAIR" "$RECIPIENT" "$E1_GROSS" 
 echo "escrow E1=$E1 (donor)"
 E2=$(driver create "$SOL_RPC_URL" "$SOL_DONOR2_KEYPAIR" "$RECIPIENT" "$E2_GROSS" "$DEADLINE_LONG" "$R1" "$FEE_BPS" "$FEE_WALLET" $((NONCE + 4)))
 echo "escrow E2=$E2 (donor2)"
+# donor2's second contribution: nobody will ever claim it (act 5). Its
+# DEADLINE is short so act 9 can hand the money back without a three-day wait.
+E5_DEADLINE_AT=$(($(date +%s) + E5_DEADLINE))
+E5=$(driver create "$SOL_RPC_URL" "$SOL_DONOR2_KEYPAIR" "$RECIPIENT" "$E5_GROSS" "$E5_DEADLINE_AT" "$R1" "$FEE_BPS" "$FEE_WALLET" $((NONCE + 5)))
+echo "escrow E5=$E5 (donor2, never claimed)"
 
 ready "$K1"
 VOTING_STARTED=$(date +%s)
@@ -326,7 +371,7 @@ if driver claim "$SOL_RPC_URL" "$SOL_DONOR_KEYPAIR" "$E2" 0 "$SIG_E1" "$R1" >/de
     echo "FAIL: a foreign escrow accepted the signature"; exit 1
 fi
 
-echo "== claim(0) on both escrows: one verdict moves both, through the splitter"
+echo "== claim(0) on E1 and E2: one verdict moves both, through the splitter"
 RECIPIENT_BEFORE=$(driver balance "$SOL_RPC_URL" "$RECIPIENT")
 driver claim "$SOL_RPC_URL" "$SOL_DONOR_KEYPAIR" "$E1" 0 "$SIG_E1" "$R1"
 driver claim "$SOL_RPC_URL" "$SOL_DONOR_KEYPAIR" "$E2" 0 "$SIG_E2" "$R1"
@@ -335,21 +380,84 @@ E2_PAYOUT=$((E2_GROSS - E2_GROSS * FEE_BPS / 10000))
 EXPECTED=$((RECIPIENT_BEFORE + E1_PAYOUT + E2_PAYOUT))
 [ "$(driver balance "$SOL_RPC_URL" "$RECIPIENT")" = "$EXPECTED" ] || { echo "FAIL: recipient payout"; exit 1; }
 
-echo "== the book credits EACH donor separately"
+echo "== act 5: the partial claim — E5 is signed for, never executed"
+# The verdict is a signature, not a payment: nobody is obliged to send the
+# transaction. E5's contribution must therefore be invisible to the book
+# (asserted in act 8) while staying whole and live on-chain.
+read -r E5_CLOSED E5_STATE_GROSS <<<"$(driver state "$SOL_RPC_URL" "$E5")"
+[ "$E5_CLOSED" = "false" ] || { echo "FAIL: E5 closed without a claim"; exit 1; }
+[ "$E5_STATE_GROSS" = "$E5_GROSS" ] || { echo "FAIL: E5 gross $E5_STATE_GROSS"; exit 1; }
+[ "$(driver balance "$SOL_RPC_URL" "$E5")" = "$E5_GROSS" ] \
+    || { echo "FAIL: E5's money left its ATA"; exit 1; }
+# The money is one transaction away from moving: the canister keeps issuing
+# the same standing verdict for it.
+SIG_E5=$(await_signature "$K1" "$DONOR2_HEX" "$E5_GROSS" "$E5_DEADLINE_AT" $((NONCE + 5)) settle)
+[ -n "$SIG_E5" ] || { echo "FAIL: no standing verdict for the unclaimed E5"; exit 1; }
+
+echo "== act 6: an escrow born AFTER the verdict gets the same outcome (§13.5)"
+E6=$(driver create "$SOL_RPC_URL" "$SOL_DONOR_KEYPAIR" "$RECIPIENT" "$E6_GROSS" "$DEADLINE_LONG" "$R1" "$FEE_BPS" "$FEE_WALLET" $((NONCE + 6)))
+echo "escrow E6=$E6 (born after the verdict)"
+SIG_E6=$(await_signature "$K1" "$DONOR_HEX" "$E6_GROSS" "$DEADLINE_LONG" $((NONCE + 6)) settle)
+E6_PAYOUT=$((E6_GROSS - E6_GROSS * FEE_BPS / 10000))
+RECIPIENT_BEFORE=$(driver balance "$SOL_RPC_URL" "$RECIPIENT")
+driver claim "$SOL_RPC_URL" "$SOL_DONOR_KEYPAIR" "$E6" 0 "$SIG_E6" "$R1"
+[ "$(driver balance "$SOL_RPC_URL" "$RECIPIENT")" = "$((RECIPIENT_BEFORE + E6_PAYOUT))" ] \
+    || { echo "FAIL: the late escrow did not follow the collection's outcome"; exit 1; }
+
+echo "== act 7: refund() beats an unexecuted settle (§13.6, §13.13)"
+E7_DEADLINE_AT=$(($(date +%s) + E7_DEADLINE))
+E7=$(driver create "$SOL_RPC_URL" "$SOL_DONOR_KEYPAIR" "$RECIPIENT" "$E7_GROSS" "$E7_DEADLINE_AT" "$R1" "$FEE_BPS" "$FEE_WALLET" $((NONCE + 7)))
+echo "escrow E7=$E7 (DEADLINE in ${E7_DEADLINE}s)"
+# A valid settle signature, taken and deliberately not executed: the canister
+# cannot revoke it — it stores no escrow to revoke it against.
+STALE_SIG=$(await_signature "$K1" "$DONOR_HEX" "$E7_GROSS" "$E7_DEADLINE_AT" $((NONCE + 7)) settle)
+NOW=$(date +%s)
+if [ "$NOW" -le "$E7_DEADLINE_AT" ]; then sleep $((E7_DEADLINE_AT - NOW + 5)); fi
+DONOR_BEFORE=$(driver balance "$SOL_RPC_URL" "$DONOR")
+driver refund "$SOL_RPC_URL" "$SOL_DONOR_KEYPAIR" "$E7"
+DONOR_AFTER=$(driver balance "$SOL_RPC_URL" "$DONOR")
+[ "$DONOR_AFTER" = "$((DONOR_BEFORE + E7_GROSS))" ] \
+    || { echo "FAIL: refund did not return E7's gross"; exit 1; }
+read -r E7_CLOSED _ <<<"$(driver state "$SOL_RPC_URL" "$E7")"
+[ "$E7_CLOSED" = "true" ] || { echo "FAIL: E7 not terminal after refund"; exit 1; }
+if driver claim "$SOL_RPC_URL" "$SOL_DONOR_KEYPAIR" "$E7" 0 "$STALE_SIG" "$R1" >/dev/null 2>&1; then
+    echo "FAIL: the settle signature still executed after the refund"; exit 1
+fi
+[ "$(driver balance "$SOL_RPC_URL" "$DONOR")" = "$DONOR_AFTER" ] \
+    || { echo "FAIL: the stale settle signature moved money"; exit 1; }
+
+echo "== act 8: the book credits EACH donor separately, for executed claims only"
 # The book sees what reached the RECIPIENT: the direct donate whole, each
-# settlement net of the game's fee.
-DONOR_TOTAL=$((SOL_DONATE + E1_GROSS - E1_GROSS * FEE_BPS / 10000))
+# settlement net of the game's fee. E5 was never claimed and E7 was refunded,
+# so neither may show up anywhere.
+DONOR_TOTAL=$((BASE_REP + SOL_DONATE + E1_PAYOUT + E6_PAYOUT))
+DONOR2_TOTAL=$((BASE_REP2 + E2_PAYOUT))
 REP=""
+REP2=""
 for _ in $(seq 1 90); do
     REP=$(reputation "$DONOR_BLOB" "$RECIPIENT_BLOB")
     REP2=$(reputation "$DONOR2_BLOB" "$RECIPIENT_BLOB")
-    echo "book: donor $REP/$DONOR_TOTAL donor2 $REP2/$E2_PAYOUT"
-    [ "$REP" = "$DONOR_TOTAL" ] && [ "$REP2" = "$E2_PAYOUT" ] && break
+    echo "book: donor $REP/$DONOR_TOTAL donor2 $REP2/$DONOR2_TOTAL"
+    [ "$REP" = "$DONOR_TOTAL" ] && [ "$REP2" = "$DONOR2_TOTAL" ] && break
     sleep 10
 done
 [ "$REP" = "$DONOR_TOTAL" ] || { echo "FAIL: donor attribution"; exit 1; }
-[ "$REP2" = "$E2_PAYOUT" ] || { echo "FAIL: donor2 attribution"; exit 1; }
+[ "$REP2" = "$DONOR2_TOTAL" ] || { echo "FAIL: donor2 attribution"; exit 1; }
 
+echo "== act 9: E5's money is not stranded — refund() gives it back to donor2"
+DONOR2_BEFORE=$(driver balance "$SOL_RPC_URL" "$DONOR2")
+driver refund "$SOL_RPC_URL" "$SOL_DONOR2_KEYPAIR" "$E5"
+[ "$(driver balance "$SOL_RPC_URL" "$DONOR2")" = "$((DONOR2_BEFORE + E5_GROSS))" ] \
+    || { echo "FAIL: E5's gross did not come back"; exit 1; }
+read -r E5_CLOSED _ <<<"$(driver state "$SOL_RPC_URL" "$E5")"
+[ "$E5_CLOSED" = "true" ] || { echo "FAIL: E5 not terminal after refund"; exit 1; }
+
+echo "== the refunds left the book untouched; zero anomalies"
+sleep 30
+[ "$(reputation "$DONOR_BLOB" "$RECIPIENT_BLOB")" = "$DONOR_TOTAL" ] \
+    || { echo "FAIL: the book moved after the refunds"; exit 1; }
+[ "$(reputation "$DONOR2_BLOB" "$RECIPIENT_BLOB")" = "$DONOR2_TOTAL" ] \
+    || { echo "FAIL: donor2's book moved after the refunds"; exit 1; }
 ANOMALIES=$(dfx canister call crown-index get_anomaly_count --query | tr -d '(_ )' | sed 's/:nat64//')
 [ "$ANOMALIES" = "0" ] || { echo "FAIL: anomaly count = $ANOMALIES"; exit 1; }
 
