@@ -488,6 +488,53 @@ mod tests {
         assert_eq!(c.votes[0], vote(0, Choice::Done, 200_000));
     }
 
+    // --- unrepresentable clocks -------------------------------------------
+
+    /// A funding window whose end does not fit u64 must error, not wrap. If
+    /// the add ever stopped being checked, the expiry would wrap to a moment
+    /// already past and the collection would be refunded on the spot — the
+    /// donors' money released by an arithmetic accident.
+    #[test]
+    fn funding_expiry_overflow_errors_and_moves_nothing() {
+        let mut c = Collection {
+            created_at: u64::MAX,
+            duration: DURATION,
+            ..collection()
+        };
+        assert_eq!(step(&mut c, Action::Tick, T0), Err(StepError::Overflow));
+        assert_eq!(c.state, State::Funding);
+        // The clock is computed before the action, so the action dies with
+        // it: no transition sneaks past an unrepresentable deadline.
+        assert_eq!(step(&mut c, Action::Ready, T0), Err(StepError::Overflow));
+        assert_eq!(c.state, State::Funding);
+    }
+
+    /// Same for the voting window: an unrepresentable end must not wrap into
+    /// the past and tally a verdict nobody's votes had time to reach.
+    #[test]
+    fn voting_end_overflow_errors_and_tallies_nothing() {
+        let mut c = Collection {
+            state: State::Voting {
+                started_at: u64::MAX,
+            },
+            ..collection()
+        };
+        assert_eq!(step(&mut c, Action::Tick, T0), Err(StepError::Overflow));
+        assert_eq!(
+            c.state,
+            State::Voting {
+                started_at: u64::MAX
+            }
+        );
+        // The vote is refused too: the window's end is unknown, so nothing
+        // may be recorded inside it.
+        assert_eq!(
+            step(&mut c, Action::Vote(vote(0, Choice::Done, 200_000)), T0 + 2),
+            Err(StepError::Overflow)
+        );
+        assert!(c.votes.is_empty());
+    }
+
     #[test]
     fn vote_at_period_end_is_too_late() {
         let mut c = collection();

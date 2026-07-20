@@ -271,6 +271,93 @@ fn no_verdict_no_signature_and_refund_signs_refund() {
 
 #[test]
 #[ignore = "needs pocket-ic; run scripts/test-canister.sh"]
+fn signature_requests_for_unknown_chains_and_collections_are_refused() {
+    // `request_signature` is the permissionless door, so both its lookups
+    // must fail closed. An unserved chain must never reach the derivation: a
+    // chain without a pinned factory and domain has no escrow arithmetic to
+    // derive against. And a collection id nobody created has no recorded
+    // verdict — signing for it would be signing an outcome the machine never
+    // reached.
+    let (pic, game, index) = setup_with_index();
+    let recipient = wallet(1);
+    let donor = wallet(2);
+    let collection_id = settled_collection(&pic, game, index, &recipient, 1);
+    let deadline = escrow_deadline(&pic);
+
+    // A chain this build does not serve, on a collection that does exist.
+    let arg = RequestSignatureArg {
+        chain: "solana-mainnet".to_string(),
+        collection_id: ByteBuf::from(collection_id.clone()),
+        donor: ByteBuf::from(donor.address.clone()),
+        gross: GROSS,
+        deadline,
+        nonce: NONCE,
+    };
+    let (result,): (Result<SignedVerdict, String>,) =
+        update(&pic, game, "request_signature", Encode!(&arg).unwrap());
+    assert_eq!(result.unwrap_err(), "unknown chain");
+
+    // A served chain, a collection nobody created.
+    let error = request_signature(
+        &pic,
+        game,
+        &[0xAB; 32],
+        &donor.address,
+        GROSS,
+        deadline,
+        NONCE,
+    )
+    .unwrap_err();
+    assert_eq!(error, "unknown collection");
+}
+
+#[test]
+#[ignore = "needs pocket-ic; run scripts/test-canister.sh"]
+fn a_collection_with_no_contributions_still_settles() {
+    // Recorded behaviour, not a wish: the canister is blind to contributions
+    // (game-spec §2), so a collection nobody ever funded runs the same
+    // machine and reaches the same settle its voters chose. It then signs
+    // that settle for any declared birth fields — the escrow those fields
+    // derive simply does not exist on chain, and a verdict for an account
+    // that was never born moves nothing. Should this ever start refunding
+    // instead, the canister would have grown an opinion about sums it is not
+    // allowed to have.
+    let (pic, game, index) = setup_with_index();
+    let recipient = wallet(1);
+    let collection_id = settled_collection(&pic, game, index, &recipient, 1);
+
+    let record = collection_state(&fetch_collection(&pic, game, &collection_id));
+    assert_eq!(
+        record.state,
+        conditional_funding::StateView::Decided {
+            outcome: OutcomeView::Settle
+        }
+    );
+
+    // Wholly fictional birth fields: no escrow was ever created in this test.
+    let ghost_donor = wallet(0x5A);
+    let verdict = request_signature(
+        &pic,
+        game,
+        &collection_id,
+        &ghost_donor.address,
+        GROSS,
+        escrow_deadline(&pic),
+        NONCE,
+    )
+    .unwrap();
+    assert_eq!(verdict.outcome, OutcomeView::Settle);
+
+    // And it is a real settle signature: outcome byte 0 over the derived
+    // address, verifying against the collection's own resolver.
+    let spec = auth::spec_of(CHAIN).unwrap();
+    let program: Vec<u8> = bs58::decode(spec.factory).into_vec().unwrap();
+    let message = sign::verdict_message(spec.domain, &program, &verdict.escrow, 0);
+    assert!(verify(&record.resolver, &message, &verdict.signature));
+}
+
+#[test]
+#[ignore = "needs pocket-ic; run scripts/test-canister.sh"]
 fn operator_refund_signature_verifies() {
     // The operator's forced verdict travels the ordinary signature path:
     // request_signature hands out outcome 1 for any member escrow, and the

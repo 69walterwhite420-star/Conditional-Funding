@@ -190,6 +190,111 @@ fn votes_outside_the_voting_window_are_rejected() {
 
 #[test]
 #[ignore = "needs pocket-ic; run scripts/test-canister.sh"]
+fn votes_survive_an_upgrade_and_still_decide_the_verdict() {
+    // Votes are the only part of a collection an upgrade could plausibly
+    // lose: they are the one field that grows after birth. If post_upgrade
+    // dropped or re-encoded them, the tally would run over a different
+    // electorate than the one that voted — here the settle would silently
+    // become the empty-vote refund, and money that the voters released would
+    // stay locked until refund.
+    let (pic, game, index) = setup_with_index();
+    let recipient = wallet(1);
+    let a = wallet(3);
+    let b = wallet(4);
+    let c = wallet(5);
+
+    seed_reputation(&pic, index, &a.address, &recipient.address, 5_000_000);
+    seed_reputation(&pic, index, &b.address, &recipient.address, 1_000_000);
+    seed_reputation(&pic, index, &c.address, &recipient.address, 5_900_000);
+
+    let collection_id = collection_in_voting(&pic, game, &recipient, 1);
+    cast_vote(&pic, game, &collection_id, &a, ChoiceView::Done).unwrap();
+    cast_vote(&pic, game, &collection_id, &b, ChoiceView::Done).unwrap();
+    cast_vote(&pic, game, &collection_id, &c, ChoiceView::NotDone).unwrap();
+
+    let before = fetch_collection(&pic, game, &collection_id);
+    let before_record = collection_state(&before);
+    assert_eq!(before_record.votes.len(), 3);
+
+    pic.upgrade_canister(game, game_wasm(), candid::Encode!().unwrap(), None)
+        .expect("upgrade");
+
+    // Byte-for-byte: the stored candid of the record, votes included, and a
+    // fresh certificate over exactly those bytes.
+    let after = fetch_collection(&pic, game, &collection_id);
+    assert_eq!(after.data, before.data, "vote records survive upgrade");
+    let after_record = collection_state(&after);
+    assert_eq!(after_record.votes, before_record.votes);
+    verify_certified_collection(&pic, game, &after);
+
+    // Dedup still knows them: a voter who voted before the upgrade cannot
+    // vote again after it.
+    let error = cast_vote(&pic, game, &collection_id, &a, ChoiceView::NotDone).unwrap_err();
+    assert_eq!(error, "duplicate voter");
+
+    // And the rebuilt timer tallies those same votes: 6.0M done > 5.9M not
+    // done at full quorum — the settle the pre-upgrade electorate voted for,
+    // not the empty-vote refund.
+    pic.advance_time(std::time::Duration::from_secs(VOTING_PERIOD + 90));
+    pic.tick();
+    pic.tick();
+    let decided = fetch_collection(&pic, game, &collection_id);
+    let record = collection_state(&decided);
+    assert_eq!(
+        record.state,
+        StateView::Decided {
+            outcome: OutcomeView::Settle
+        }
+    );
+    assert_eq!(
+        record.votes, before_record.votes,
+        "the tally kept the votes"
+    );
+    verify_certified_collection(&pic, game, &decided);
+}
+
+#[test]
+#[ignore = "needs pocket-ic; run scripts/test-canister.sh"]
+fn votes_reject_unknown_collections_and_foreign_chains() {
+    // The chain is half of the collection's key. A vote addressed to a chain
+    // the collection does not live on must find nothing: were the key to stop
+    // carrying the chain, one signed vote would count on every cluster's copy
+    // of the collection at once.
+    let (pic, game, index) = setup_with_index();
+    let recipient = wallet(1);
+    let voter = wallet(3);
+    seed_reputation(&pic, index, &voter.address, &recipient.address, 5_000_000);
+    let collection_id = collection_in_voting(&pic, game, &recipient, 1);
+    const FOREIGN: &str = "solana-mainnet";
+
+    // A collection id nobody ever created.
+    let error = cast_vote(&pic, game, &[0xAB; 32], &voter, ChoiceView::Done).unwrap_err();
+    assert_eq!(error, "unknown collection");
+
+    // A real collection under a foreign chain, signed honestly for it.
+    let message = auth::collection_message(
+        FOREIGN,
+        &game.to_text(),
+        &collection_id,
+        &auth::Action::Vote(auth::Choice::Done),
+    );
+    let arg = VoteArg {
+        chain: FOREIGN.to_string(),
+        collection_id: ByteBuf::from(collection_id.clone()),
+        voter: ByteBuf::from(voter.address.clone()),
+        choice: ChoiceView::Done,
+        signature: ByteBuf::from(sign(&voter, message.as_bytes())),
+    };
+    let (result,): (Result<(), String>,) = update(&pic, game, "vote", Encode!(&arg).unwrap());
+    assert_eq!(result.unwrap_err(), "unknown collection");
+
+    // The real collection recorded nothing.
+    let record = collection_state(&fetch_collection(&pic, game, &collection_id));
+    assert!(record.votes.is_empty());
+}
+
+#[test]
+#[ignore = "needs pocket-ic; run scripts/test-canister.sh"]
 fn unconfigured_book_fails_votes_cleanly() {
     // A game with no crown-index anywhere: creation works (no book call),
     // voting errors and records nothing.

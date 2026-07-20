@@ -9,7 +9,7 @@ mod common;
 
 use candid::Encode;
 use common::*;
-use conditional_funding::api::{CreateArg, ReadyArg};
+use conditional_funding::api::{CreateArg, OperatorRefundArg, ReadyArg};
 use conditional_funding::auth;
 use conditional_funding_logic as logic;
 use serde_bytes::ByteBuf;
@@ -393,6 +393,88 @@ fn operator_refund_rejects_foreign_wallets() {
         assert_eq!(error, "bad signature");
     }
     // The rejected calls left the machine untouched.
+    let record = collection_state(&fetch_collection(&pic, canister, &created.collection_id));
+    assert_eq!(record.state, conditional_funding::StateView::Funding);
+    assert!(record.operator_refunded_at.is_none());
+}
+
+#[test]
+#[ignore = "needs pocket-ic; run scripts/test-canister.sh"]
+fn without_an_override_the_baked_operator_wallet_rules() {
+    // Every other test installs the operator through the init override. On a
+    // real deploy there is no override and the baked profile value is the
+    // only authority: if that fallback ever stopped being read, the deployed
+    // canister would answer "no operator wallet configured" to its own
+    // operator and the censorship door would be walled up for good.
+    let (pic, canister) = setup_without_operator_override();
+    let recipient = wallet(1);
+    let created = create_collection(&pic, canister, &recipient, 1, DURATION).unwrap();
+
+    // The harness operator holds no baked pen — but the canister has one, so
+    // the call dies on the signature, not on a missing configuration.
+    let error = operator_refund(&pic, canister, &created.collection_id, &operator()).unwrap_err();
+    assert_eq!(error, "bad signature");
+    let record = collection_state(&fetch_collection(&pic, canister, &created.collection_id));
+    assert_eq!(record.state, conditional_funding::StateView::Funding);
+    assert!(record.operator_refunded_at.is_none());
+}
+
+#[test]
+#[ignore = "needs pocket-ic; run scripts/test-canister.sh"]
+fn unknown_collections_and_foreign_chains_are_refused() {
+    // The chain is half of the collection's key, so a record born on one
+    // chain must be unreachable under another chain's name. If the key ever
+    // stopped carrying the chain, one recipient signature — legitimately made
+    // for chain B — would drive the collection that lives on chain A, and one
+    // collection would answer to two clusters' worth of escrows.
+    let (pic, canister) = setup();
+    let recipient = wallet(1);
+    let created = create_collection(&pic, canister, &recipient, 1, DURATION).unwrap();
+    const FOREIGN: &str = "solana-mainnet";
+
+    // A collection id nobody ever created.
+    let ghost = [0xAB; 32];
+    assert_eq!(
+        ready(&pic, canister, &ghost, &recipient).unwrap_err(),
+        "unknown collection"
+    );
+    assert_eq!(
+        operator_refund(&pic, canister, &ghost, &operator()).unwrap_err(),
+        "unknown collection"
+    );
+
+    // A real collection, addressed under a chain it does not live on, with a
+    // signature honestly made for that foreign chain: still unknown.
+    let message = auth::collection_message(
+        FOREIGN,
+        &canister.to_text(),
+        &created.collection_id,
+        &auth::Action::Ready,
+    );
+    let arg = ReadyArg {
+        chain: FOREIGN.to_string(),
+        collection_id: ByteBuf::from(created.collection_id.clone()),
+        signature: ByteBuf::from(sign(&recipient, message.as_bytes())),
+    };
+    let (result,): (Result<(), String>,) = update(&pic, canister, "ready", Encode!(&arg).unwrap());
+    assert_eq!(result.unwrap_err(), "unknown collection");
+
+    let message = auth::collection_message(
+        FOREIGN,
+        &canister.to_text(),
+        &created.collection_id,
+        &auth::Action::OperatorRefund,
+    );
+    let arg = OperatorRefundArg {
+        chain: FOREIGN.to_string(),
+        collection_id: ByteBuf::from(created.collection_id.clone()),
+        signature: ByteBuf::from(sign(&operator(), message.as_bytes())),
+    };
+    let (result,): (Result<(), String>,) =
+        update(&pic, canister, "operator_refund", Encode!(&arg).unwrap());
+    assert_eq!(result.unwrap_err(), "unknown collection");
+
+    // Nothing moved on the collection that does exist.
     let record = collection_state(&fetch_collection(&pic, canister, &created.collection_id));
     assert_eq!(record.state, conditional_funding::StateView::Funding);
     assert!(record.operator_refunded_at.is_none());

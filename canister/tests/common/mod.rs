@@ -67,6 +67,23 @@ pub fn setup() -> (PocketIc, Principal) {
     (pic, canister)
 }
 
+/// A game canister installed with no operator override at all: the baked
+/// profile value is then the only authority on who may force a refund.
+pub fn setup_without_operator_override() -> (PocketIc, Principal) {
+    let (pic, canister) = new_instance();
+    let overrides = conditional_funding::Overrides {
+        crown_index: None,
+        operator_wallet: None,
+    };
+    pic.install_canister(
+        canister,
+        game_wasm(),
+        Encode!(&Some(overrides)).unwrap(),
+        None,
+    );
+    (pic, canister)
+}
+
 /// A game canister wired to the mock book via the init override.
 pub fn setup_with_index() -> (PocketIc, Principal, Principal) {
     let (pic, game) = new_instance();

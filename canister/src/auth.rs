@@ -248,16 +248,35 @@ pub fn verify_wallet_signature(
 /// profile must satisfy the logic bounds. A canister with a malformed config
 /// must not exist.
 pub fn validate_config() -> Result<(), AuthError> {
+    validate(
+        crate::OPERATOR_WALLET,
+        crate::CHAINS,
+        crate::CROWN_INDEX,
+        crate::APPROVAL_THRESHOLD,
+        crate::QUORUM_WEIGHT,
+    )
+}
+
+/// The rules themselves, over explicit values. In production only the baked
+/// profile above is ever passed in; taking the values as arguments is what
+/// lets the tests below state which malformed profiles must never boot.
+fn validate(
+    operator_wallet: &str,
+    chains: &[ChainSpec],
+    crown_index: &str,
+    approval_threshold: u16,
+    quorum_weight: u128,
+) -> Result<(), AuthError> {
     // The operator wallet is empty until a real deploy pins it (like the
     // book principal); non-empty it must be a valid address.
-    if !crate::OPERATOR_WALLET.is_empty() {
-        bs58::decode(crate::OPERATOR_WALLET)
+    if !operator_wallet.is_empty() {
+        bs58::decode(operator_wallet)
             .into_vec()
             .ok()
             .filter(|b| b.len() == 32)
             .ok_or(AuthError::MalformedConfig)?;
     }
-    for (i, spec) in crate::CHAINS.iter().enumerate() {
+    for (i, spec) in chains.iter().enumerate() {
         bs58::decode(spec.factory)
             .into_vec()
             .ok()
@@ -292,7 +311,7 @@ pub fn validate_config() -> Result<(), AuthError> {
         // entries sharing a (factory, domain) would derive one resolver and
         // one escrow for the same birth fields, and `request_signature` could
         // then sign two outcomes for one escrow. Refuse such a config to exist.
-        for other in crate::CHAINS.iter().skip(i + 1) {
+        for other in chains.iter().skip(i + 1) {
             if spec.id == other.id || spec.domain == other.domain || spec.factory == other.factory {
                 return Err(AuthError::MalformedConfig);
             }
@@ -300,17 +319,17 @@ pub fn validate_config() -> Result<(), AuthError> {
     }
     // The baked book principal, when present, must parse. An empty value is
     // legal: the init override supplies it on local replicas (lib.rs).
-    if !crate::CROWN_INDEX.is_empty() && candid::Principal::from_text(crate::CROWN_INDEX).is_err() {
+    if !crown_index.is_empty() && candid::Principal::from_text(crown_index).is_err() {
         return Err(AuthError::MalformedConfig);
     }
     let bounds = conditional_funding_logic::MIN_APPROVAL_THRESHOLD
         ..conditional_funding_logic::APPROVAL_THRESHOLD_SCALE;
-    if !bounds.contains(&crate::APPROVAL_THRESHOLD) {
+    if !bounds.contains(&approval_threshold) {
         return Err(AuthError::MalformedConfig);
     }
     // A quorum below one minimal vote is no quorum at all: a single
     // threshold-weight voter would meet it and settle alone (game-spec §8).
-    if crate::QUORUM_WEIGHT < conditional_funding_logic::MIN_VOTE_WEIGHT {
+    if quorum_weight < conditional_funding_logic::MIN_VOTE_WEIGHT {
         return Err(AuthError::MalformedConfig);
     }
     Ok(())
@@ -632,6 +651,215 @@ mod tests {
     #[test]
     fn baked_config_is_valid() {
         validate_config().unwrap();
+    }
+
+    // ---- profiles that must never boot ------------------------------------
+
+    /// A second well-formed chain: distinct in all three fields, so a profile
+    /// of `spec()` plus this one is legal and the negatives below can break
+    /// exactly one field at a time.
+    fn other_chain() -> ChainSpec {
+        ChainSpec {
+            id: "solana-mainnet",
+            factory: "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM",
+            domain: "crown:two-outcome:solana-mainnet",
+            ..spec()
+        }
+    }
+
+    /// The rest of a legal profile around the chains under test.
+    fn valid(chains: &[ChainSpec]) -> Result<(), AuthError> {
+        validate(
+            "9KggtYo5QpWgZLCfQCJx3uuEMRrHmjhRnZRGq15AjCKt",
+            chains,
+            "",
+            5_000,
+            150_000,
+        )
+    }
+
+    #[test]
+    fn valid_profile_is_the_baseline() {
+        valid(&[spec()]).unwrap();
+        valid(&[spec(), other_chain()]).unwrap();
+    }
+
+    /// Two chain entries agreeing on factory and domain derive one resolver
+    /// and one escrow address for one set of birth fields — the two entries
+    /// are then the same escrow under two names, and `request_signature`
+    /// would hand out a settle for one collection and a refund for the other
+    /// over the very same account. Distinct ids do not save it: the id enters
+    /// neither the collection_id nor the salt. Such a canister must not boot.
+    #[test]
+    fn chains_sharing_a_factory_and_domain_are_refused() {
+        let twin = ChainSpec {
+            id: "solana-devnet-2",
+            ..spec()
+        };
+        assert_eq!(valid(&[spec(), twin]), Err(AuthError::MalformedConfig));
+    }
+
+    /// Each of the three fields alone must be pairwise distinct: a duplicate
+    /// id makes `spec_of` pick one entry and ignore the other, a shared
+    /// domain or factory collapses two clusters into one signing surface.
+    #[test]
+    fn chains_must_be_pairwise_distinct_in_every_field() {
+        // The pair as a whole is legal (asserted in the baseline above) and
+        // stops being legal the moment any one field repeats.
+        for clash in [
+            ChainSpec {
+                id: spec().id,
+                ..other_chain()
+            },
+            ChainSpec {
+                domain: spec().domain,
+                ..other_chain()
+            },
+            ChainSpec {
+                factory: spec().factory,
+                ..other_chain()
+            },
+        ] {
+            assert_eq!(valid(&[spec(), clash]), Err(AuthError::MalformedConfig));
+        }
+    }
+
+    /// The chain id is rendered into the signed text as a bare value. A colon
+    /// or a control character in it would let two different declarations
+    /// render the same message, so one signature would authorize both — the
+    /// encoding's injectivity is what this refusal buys.
+    #[test]
+    fn chain_id_must_be_printable_and_colon_free() {
+        for bad in [
+            "",
+            "solana:devnet",
+            "solana devnet",
+            "solana\ndevnet",
+            "sol\u{e9}",
+        ] {
+            assert_eq!(
+                valid(&[ChainSpec { id: bad, ..spec() }]),
+                Err(AuthError::MalformedConfig),
+                "chain id {bad:?} must not boot"
+            );
+        }
+    }
+
+    /// A fee of the whole scale (or beyond) leaves the recipient nothing: the
+    /// escrow's own arithmetic would take the entire gross as commission.
+    #[test]
+    fn fee_bps_below_the_full_scale() {
+        valid(&[ChainSpec {
+            fee_bps: 9_999,
+            ..spec()
+        }])
+        .unwrap();
+        for bad in [10_000, 65_535] {
+            assert_eq!(
+                valid(&[ChainSpec {
+                    fee_bps: bad,
+                    ..spec()
+                }]),
+                Err(AuthError::MalformedConfig)
+            );
+        }
+    }
+
+    /// The domain is the only thing separating one cluster's verdict messages
+    /// from another's; empty, every cluster shares one signing surface.
+    #[test]
+    fn empty_domain_is_refused() {
+        assert_eq!(
+            valid(&[ChainSpec {
+                domain: "",
+                ..spec()
+            }]),
+            Err(AuthError::MalformedConfig)
+        );
+    }
+
+    /// factory and fee_wallet are base58 addresses baked into every escrow
+    /// derivation. Unparseable, the canister derives no address at all and
+    /// hands out no signature — a dead deploy that must never happen.
+    #[test]
+    fn unparseable_addresses_are_refused() {
+        for bad in ["", "not-base58-0OIl", "11111111111111111111111111111111111"] {
+            assert_eq!(
+                valid(&[ChainSpec {
+                    factory: bad,
+                    ..spec()
+                }]),
+                Err(AuthError::MalformedConfig),
+                "factory {bad:?} must not boot"
+            );
+            assert_eq!(
+                valid(&[ChainSpec {
+                    fee_wallet: bad,
+                    ..spec()
+                }]),
+                Err(AuthError::MalformedConfig),
+                "fee_wallet {bad:?} must not boot"
+            );
+        }
+    }
+
+    /// An operator wallet that is not 32 base58 bytes can never verify a
+    /// signature, so the operator's refund door would be silently walled up.
+    /// Empty is the one legal non-address: it means "no operator".
+    #[test]
+    fn operator_wallet_is_an_address_or_absent() {
+        validate("", &[spec()], "", 5_000, 150_000).unwrap();
+        for bad in ["not-base58-0OIl", "11111111111111111111111111111111111"] {
+            assert_eq!(
+                validate(bad, &[spec()], "", 5_000, 150_000),
+                Err(AuthError::MalformedConfig),
+                "operator wallet {bad:?} must not boot"
+            );
+        }
+    }
+
+    /// A quorum below one minimal vote is no quorum: a single voter of
+    /// threshold weight would meet it alone and settle other people's money
+    /// unopposed (game-spec §8).
+    #[test]
+    fn quorum_below_one_minimal_vote_is_refused() {
+        let min = conditional_funding_logic::MIN_VOTE_WEIGHT;
+        validate("", &[spec()], "", 5_000, min).unwrap();
+        for bad in [0, min - 1] {
+            assert_eq!(
+                validate("", &[spec()], "", 5_000, bad),
+                Err(AuthError::MalformedConfig)
+            );
+        }
+    }
+
+    /// Below a strict majority a weighted minority moves other people's
+    /// money; at the full scale no vote could ever exceed the bar and every
+    /// collection would refund.
+    #[test]
+    fn approval_threshold_stays_inside_its_bounds() {
+        for bad in [
+            0,
+            conditional_funding_logic::MIN_APPROVAL_THRESHOLD - 1,
+            conditional_funding_logic::APPROVAL_THRESHOLD_SCALE,
+            u16::MAX,
+        ] {
+            assert_eq!(
+                validate("", &[spec()], "", bad, 150_000),
+                Err(AuthError::MalformedConfig)
+            );
+        }
+    }
+
+    /// The book principal is baked as text; unparseable, every vote would
+    /// fail to find the only authority on weight.
+    #[test]
+    fn unparseable_book_principal_is_refused() {
+        validate("", &[spec()], "aaaaa-aa", 5_000, 150_000).unwrap();
+        assert_eq!(
+            validate("", &[spec()], "not-a-principal", 5_000, 150_000),
+            Err(AuthError::MalformedConfig)
+        );
     }
 
     // ---- escrow derivation ------------------------------------------------
