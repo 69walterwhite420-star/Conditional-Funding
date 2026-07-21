@@ -53,7 +53,7 @@
 
 Два профиля: `testnet`, `mainnet`. Смена среды = смена профиля, ноль изменений кода.
 
-Ровно ключи из game-spec §9: `crown_index`, `threshold_key`, `voting_period`, `approval_threshold`, `quorum_weight`; per-chain — `id`, `factory`, `domain`. Всё.
+Ровно ключи из game-spec §9: `crown_index`, `threshold_key`, `voting_period`, `approval_threshold`, `quorum_weight`, `operator_wallet`; per-chain — `id`, `factory`, `domain`, `fee_bps`, `fee_wallet`. Всё.
 
 Нет и не появится: RPC-URL, API-ключ, адрес сплиттера, казна, `min_gross` (канистра сумм не видит — флор проверяет фабрика), `goal`, `duration` — последние два задаёт получатель в каждом сборе. `fee_bps` и `fee_wallet` — прейскурант игры: параметры рождения каждого её эскроу, часть соли; канистра их знает, но денег не двигает — комиссию снимает сам эскроу при расчёте.
 
