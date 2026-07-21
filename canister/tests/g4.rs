@@ -218,10 +218,9 @@ fn foreign_collections_never_share_a_signature() {
 #[test]
 #[ignore = "needs pocket-ic; run scripts/test-canister.sh"]
 fn no_verdict_no_signature_and_refund_signs_refund() {
-    let (pic, game, index) = setup_with_index();
+    let (pic, game) = setup();
     let recipient = wallet(1);
     let donor = wallet(2);
-    let _ = index;
 
     // FUNDING: no verdict yet, no signature at all.
     let created = create_collection(&pic, game, &recipient, 1, DURATION).unwrap();

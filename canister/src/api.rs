@@ -99,7 +99,9 @@ async fn create_collection(arg: CreateArg) -> Result<ByteBuf, String> {
     let collection =
         logic::create(crate::now_seconds(), &profile(), arg.duration).map_err(create_error_text)?;
 
-    let mut record = crate::CollectionRecord {
+    // A fresh collection is FUNDING with no votes, exactly what these fields
+    // carry; no absorb needed — the state machine has not moved yet.
+    let record = crate::CollectionRecord {
         chain: arg.chain,
         collection_id: ByteBuf::from(collection_id.to_vec()),
         recipient: arg.recipient,
@@ -115,7 +117,6 @@ async fn create_collection(arg: CreateArg) -> Result<ByteBuf, String> {
         votes: Vec::new(),
         operator_refunded_at: None,
     };
-    record.absorb(&collection);
     crate::save_collection(&record);
     Ok(ByteBuf::from(collection_id.to_vec()))
 }

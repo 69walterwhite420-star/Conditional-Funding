@@ -147,7 +147,7 @@ request_sig_json() { # collection_id_hex donor_hex gross deadline nonce
 }
 
 create_collection() { # recipient_nonce goal duration -> collection_id hex на stdout
-    local nonce=$1 goal=$2 duration=$3 cid payload message sig
+    local nonce=$1 goal=$2 duration=$3 cid msg sig
     cid=$(participant collection-id "$GAME_ID" "$RECIPIENT_HEX" "$nonce")
     # The protocol message is UTF-8 text with newlines (auth.rs), so it travels
     # by file: a shell argument would mangle it.
@@ -164,7 +164,7 @@ create_collection() { # recipient_nonce goal duration -> collection_id hex на 
     echo "$cid"
 }
 ready() { # collection_id_hex
-    local message sig
+    local msg sig
     msg=$(mktemp); trap 'rm -f "$msg"' RETURN
     participant collection-message solana-devnet "$GAME_ID" "$1" ready > "$msg"
     sig=$(participant sol-sign "$SOL_RECIPIENT_KEYPAIR" "$msg")
@@ -173,7 +173,7 @@ ready() { # collection_id_hex
         signature = blob \"$(blob_hex "$sig")\" })" | tee /dev/stderr | grep -q Ok
 }
 vote_done() { # collection_id_hex voter_keypair voter_hex
-    local message sig
+    local msg sig
     msg=$(mktemp); trap 'rm -f "$msg"' RETURN
     participant collection-message solana-devnet "$GAME_ID" "$1" vote done > "$msg"
     sig=$(participant sol-sign "$2" "$msg")

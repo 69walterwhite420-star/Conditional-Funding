@@ -55,7 +55,7 @@ fn create_ata_ix(fee_payer: &Pubkey, owner: &Pubkey) -> Instruction {
 }
 
 /// The ed25519_program instruction the escrow demands directly before claim:
-/// one self-contained signature entry (docs/game-spec.md §8).
+/// one self-contained signature entry (docs/game-spec.md §10).
 fn verdict_ix(resolver: &[u8; 32], signature: &[u8; 64], message: &[u8]) -> Instruction {
     let mut data = Vec::new();
     data.extend_from_slice(&[1, 0]);
